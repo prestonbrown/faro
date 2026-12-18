@@ -289,6 +289,14 @@ impl Daemon {
                                 self.wayland_client.activate_window(window_id);
                             }
                         }
+                        GuiEvent::Launch(app_id) => {
+                            if self.visible {
+                                self.update_visibility(false)?;
+                                if let Err(err) = crate::launch::launch_app(&app_id) {
+                                    tracing::warn!("Could not launch {app_id}: {err:#}");
+                                }
+                            }
+                        }
                         GuiEvent::CloseClicked(window_id) => {
                             self.wayland_client.close_window(window_id);
                         }

@@ -204,6 +204,7 @@ impl Gui {
                     egui::Key::ArrowUp if style == Style::List => self.state.select_previous_item(),
                     egui::Key::ArrowDown => self.state.select_vertical(true),
                     egui::Key::ArrowUp => self.state.select_vertical(false),
+                    egui::Key::Backtick => self.state.select_same_app(modifiers.shift),
                     egui::Key::Backspace => self.state.pop_query(),
                     egui::Key::Enter => {
                         if let Some(id) = self.state.get_selected_item_id() {

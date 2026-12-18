@@ -61,10 +61,26 @@ impl Item {
         }
     }
 
-    fn matches(&self, query: &str) -> bool {
-        query.is_empty()
-            || self.title.to_lowercase().contains(query)
-            || self.app_id.to_lowercase().contains(query)
+    /// How well the item matches a lowercase query: 0 when a word of the title
+    /// or app ID starts with it, 1 when it only appears inside a word, `None`
+    /// when it does not appear. An empty query matches everything equally.
+    fn match_rank(&self, query: &str) -> Option<u8> {
+        if query.is_empty() {
+            return Some(0);
+        }
+        let ranks = [&self.title, &self.app_id].map(|text| {
+            let text = text.to_lowercase();
+            let mut found = None;
+            for (pos, _) in text.match_indices(query) {
+                let at_word_start = text[..pos].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
+                if at_word_start {
+                    return Some(0);
+                }
+                found = Some(1);
+            }
+            found
+        });
+        ranks.into_iter().flatten().min()
     }
 }
 
@@ -263,9 +279,12 @@ impl GuiState {
 
     fn refresh_visible(&mut self) {
         let query = self.query.to_lowercase();
-        self.visible = (0..self.items.len())
-            .filter(|&index| self.items[index].matches(&query))
+        let mut ranked: Vec<(u8, usize)> = (0..self.items.len())
+            .filter_map(|index| Some((self.items[index].match_rank(&query)?, index)))
             .collect();
+        // Stable sort: within a rank the most-recently-used order stays.
+        ranked.sort_by_key(|&(rank, _)| rank);
+        self.visible = ranked.into_iter().map(|(_, index)| index).collect();
         self.selected_item = self.selected_item.min(self.visible.len().saturating_sub(1));
         self.needs_repaint = true;
     }
@@ -414,6 +433,29 @@ impl GuiState {
             return;
         }
         self.select_index((self.selected_item + self.visible.len() - 1) % self.visible.len());
+    }
+
+    /// Moves the selection to the next (or previous) visible window of the
+    /// selected window's app, wrapping. Does nothing when the app has no other
+    /// visible window.
+    pub fn select_same_app(&mut self, backwards: bool) {
+        let count = self.visible.len();
+        let Some(&current) = self.visible.get(self.selected_item) else {
+            return;
+        };
+        let app_id = &self.items[current].app_id;
+        let target = (1..count)
+            .map(|step| {
+                if backwards {
+                    (self.selected_item + count - step) % count
+                } else {
+                    (self.selected_item + step) % count
+                }
+            })
+            .find(|&index| self.items[self.visible[index]].app_id == *app_id);
+        if let Some(index) = target {
+            self.select_index(index);
+        }
     }
 
     /// Moves the selection to the card above or below, picking the one whose
@@ -1031,5 +1073,125 @@ mod tests {
         assert_eq!(state.calculate_preview_size((1920, 1080)), (640, PREVIEW_HEIGHT));
         assert_eq!(state.calculate_preview_size((5000, 500)), (PREVIEW_HEIGHT * 12 / 5, PREVIEW_HEIGHT));
         assert_eq!(state.calculate_preview_size((300, 2000)), (PREVIEW_HEIGHT / 2, PREVIEW_HEIGHT));
+    }
+
+    fn ids_for(state: &mut GuiState, query: &str) -> Vec<u32> {
+        state.push_query(query);
+        (1..=9).map_while(|n| state.get_numbered_item_id(n)).collect()
+    }
+
+    #[test]
+    fn word_prefix_beats_a_more_recent_substring_match() {
+        // Item 1 is the most recent and contains "term" mid-word.
+        let mut state = state_with(&[("Terminal", "a"), ("Determined", "b")]);
+        state.signal_item_activation(1);
+        assert_eq!(ids_for(&mut state, "term"), vec![0, 1]);
+        assert_eq!(state.get_selected_item_id(), Some(0));
+    }
+
+    #[test]
+    fn matches_within_a_rank_keep_recency_order() {
+        let mut state = state_with(&[("fox one", "a"), ("fox two", "b"), ("xfox", "c"), ("yfox", "d")]);
+        state.signal_item_activation(3);
+        state.signal_item_activation(2);
+        state.signal_item_activation(0);
+        // Recency: 0, 2, 3, 1. Prefix matches 0, 1 come first, then 2, 3.
+        assert_eq!(ids_for(&mut state, "fox"), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn words_split_on_punctuation() {
+        let mut state = state_with(&[("zzfoo", "a"), ("page | Foo", "b"), ("x-foo", "c"), ("a.foo", "d"), ("a \u{2014}foo", "e")]);
+        assert_eq!(ids_for(&mut state, "foo"), vec![1, 2, 3, 4, 0]);
+    }
+
+    #[test]
+    fn app_id_word_prefix_counts() {
+        let mut state = state_with(&[("xxcode", "a"), ("Notes", "org.vscode.Code")]);
+        // Item 1 is a prefix match through its app ID; item 0 is mid-word only.
+        assert_eq!(ids_for(&mut state, "code"), vec![1, 0]);
+    }
+
+    #[test]
+    fn empty_query_keeps_recency_order() {
+        let mut state = state_with(&[("a", "x"), ("b", "y"), ("c", "z")]);
+        state.signal_item_activation(2);
+        assert_eq!(ids_for(&mut state, ""), vec![2, 0, 1]);
+    }
+
+    fn app_state() -> GuiState {
+        // Display order: 0 kitty, 1 brave, 2 kitty, 3 brave, 4 kitty, 5 code.
+        let mut state = state_with(&[
+            ("k1", "kitty"),
+            ("b1", "brave"),
+            ("k2", "kitty"),
+            ("b2", "brave"),
+            ("k3", "kitty"),
+            ("c1", "code"),
+        ]);
+        state.reset_selected_item();
+        state
+    }
+
+    fn select_id(state: &mut GuiState, id: u32) {
+        state.reset_selected_item();
+        for _ in 0..10 {
+            if state.get_selected_item_id() == Some(id) {
+                return;
+            }
+            state.select_next_item();
+        }
+        panic!("item {id} not reachable");
+    }
+
+    #[test]
+    fn same_app_cycling_skips_other_apps_and_wraps() {
+        let mut state = app_state();
+        select_id(&mut state, 0);
+        state.select_same_app(false);
+        assert_eq!(state.get_selected_item_id(), Some(2));
+        state.select_same_app(false);
+        assert_eq!(state.get_selected_item_id(), Some(4));
+        state.select_same_app(false);
+        assert_eq!(state.get_selected_item_id(), Some(0));
+    }
+
+    #[test]
+    fn same_app_cycling_backwards_wraps() {
+        let mut state = app_state();
+        select_id(&mut state, 0);
+        state.select_same_app(true);
+        assert_eq!(state.get_selected_item_id(), Some(4));
+        state.select_same_app(true);
+        assert_eq!(state.get_selected_item_id(), Some(2));
+    }
+
+    #[test]
+    fn same_app_cycling_with_one_window_stays_put() {
+        let mut state = app_state();
+        select_id(&mut state, 5);
+        state.select_same_app(false);
+        assert_eq!(state.get_selected_item_id(), Some(5));
+        state.select_same_app(true);
+        assert_eq!(state.get_selected_item_id(), Some(5));
+    }
+
+    #[test]
+    fn same_app_cycling_leaves_the_query_alone() {
+        let mut state = app_state();
+        state.push_query("k");
+        assert_eq!(state.get_selected_item_id(), Some(0));
+        state.select_same_app(false);
+        assert_eq!(state.query(), "k");
+        assert_eq!(state.get_selected_item_id(), Some(2));
+    }
+
+    #[test]
+    fn same_app_cycling_only_sees_windows_matching_the_search() {
+        let mut state = app_state();
+        state.push_query("k2");
+        // Only k2 matches; no other kitty window is visible.
+        state.select_same_app(false);
+        assert_eq!(state.get_selected_item_id(), Some(2));
     }
 }

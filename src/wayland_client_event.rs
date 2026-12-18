@@ -101,6 +101,8 @@ impl WaylandClientEvent {
             Keysym::Tab | Keysym::ISO_Left_Tab => egui::Key::Tab,
             Keysym::Return | Keysym::KP_Enter => egui::Key::Enter,
             Keysym::Escape => egui::Key::Escape,
+            // Shift+` reports the tilde keysym.
+            Keysym::grave | Keysym::asciitilde => egui::Key::Backtick,
             _ => {
                 let text = key_event.utf8.filter(|t| pressed && !t.chars().any(char::is_control));
                 match text {

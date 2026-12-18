@@ -1,5 +1,5 @@
 use std::{
-    env, fs, io,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -120,14 +120,6 @@ pub struct ConfigHandle {
 
 const CONFIG_FILE_NAME: &str = "faro.toml";
 
-fn config_dir_from(xdg_config_home: Option<String>, home: Option<String>) -> Option<PathBuf> {
-    if let Some(config_home) = xdg_config_home {
-        Some(PathBuf::from(config_home).join("faro"))
-    } else {
-        home.map(|home| PathBuf::from(home).join(".config").join("faro"))
-    }
-}
-
 /// Reads the config at `path`. A missing file means all defaults and is not
 /// created; keys absent from the file take their defaults.
 pub fn load_config(path: &Path) -> anyhow::Result<Config> {
@@ -174,8 +166,7 @@ pub fn save_style(path: &Path, style: Style) -> anyhow::Result<()> {
 
 impl ConfigHandle {
     fn get_config_file() -> Option<PathBuf> {
-        config_dir_from(env::var("XDG_CONFIG_HOME").ok(), env::var("HOME").ok())
-            .map(|dir| dir.join(CONFIG_FILE_NAME))
+        crate::setup::config_home().map(|dir| dir.join("faro").join(CONFIG_FILE_NAME))
     }
 
     pub fn new() -> Self {
@@ -413,18 +404,5 @@ mod tests {
         assert!(save_style(&dir.file(), Style::Fan).is_err());
 
         assert_eq!(fs::read_to_string(dir.file()).unwrap(), garbage);
-    }
-
-    #[test]
-    fn config_dir_prefers_xdg_then_home() {
-        assert_eq!(
-            config_dir_from(Some("/x".into()), Some("/h".into())),
-            Some(PathBuf::from("/x/faro"))
-        );
-        assert_eq!(
-            config_dir_from(None, Some("/h".into())),
-            Some(PathBuf::from("/h/.config/faro"))
-        );
-        assert_eq!(config_dir_from(None, None), None);
     }
 }

@@ -152,7 +152,7 @@ fn xdg_dir(var: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>, fa
         .or_else(|| home.map(PathBuf::from).filter(|h| h.is_absolute()).map(|h| h.join(fallback)))
 }
 
-fn config_home() -> Option<PathBuf> {
+pub(crate) fn config_home() -> Option<PathBuf> {
     xdg_dir(std::env::var_os("XDG_CONFIG_HOME"), std::env::var_os("HOME"), ".config")
 }
 

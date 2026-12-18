@@ -635,7 +635,7 @@ impl OutputHandler for WaylandClient {
 
 impl LayerShellHandler for WaylandClient {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
-        // self.handler.closed();
+        self.wl_tx.send(WaylandClientEvent::LayerShellClosed).unwrap();
     }
 
     fn configure(

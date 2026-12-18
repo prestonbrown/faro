@@ -283,6 +283,12 @@ impl Daemon {
                             self.wayland_client.set_logical_size(self.width, self.height);
                             self.renderer.init_surface(&mut self.wayland_client, self.width, self.height, self.scale, self.renderer_tx.clone())?;
                         }
+                        WaylandClientEvent::LayerShellClosed => {
+                            tracing::debug!("the compositor closed the switcher surface");
+                            if self.visible {
+                                self.update_visibility(false)?;
+                            }
+                        }
                         WaylandClientEvent::ScaleChanged(scale) => {
                             if (scale - self.scale).abs() > f32::EPSILON {
                                 debug!("scale {} -> {}", self.scale, scale);

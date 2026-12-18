@@ -12,6 +12,8 @@ use smithay_client_toolkit::{
 #[derive(Debug)]
 pub enum WaylandClientEvent {
     LayerShellConfigure(LayerSurfaceConfigure),
+    /// The compositor closed the switcher's layer surface; it will draw nothing more.
+    LayerShellClosed,
     Egui(Vec<egui::Event>),
     ModifierChange,
     PaintRequest,

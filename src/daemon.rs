@@ -6,6 +6,7 @@ use std::{
 
 use anyhow::Context;
 use smithay_client_toolkit::reexports::client::EventQueue;
+use smithay_client_toolkit::seat::keyboard::Modifiers;
 use tokio::{
     io::unix::AsyncFd,
     sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
@@ -81,6 +82,16 @@ const SETTINGS_APP_ID: &str = "io.github.prestonbrown.Faro";
 /// (`None`).
 fn reveal_at(now: Instant, has_required_modifiers: bool, show_delay_ms: u32) -> Option<Instant> {
     (has_required_modifiers && show_delay_ms > 0).then(|| now + Duration::from_millis(u64::from(show_delay_ms)))
+}
+
+/// Whether a modifier that keeps the switcher open is no longer held.
+fn required_modifier_released(required: &[Modifier], held: &Modifiers) -> bool {
+    required.iter().any(|modifier| !match modifier {
+        Modifier::Ctrl => held.ctrl,
+        Modifier::Alt => held.alt,
+        Modifier::Shift => held.shift,
+        Modifier::Super => held.logo,
+    })
 }
 
 /// How long to wait for the compositor's focus token before opening the
@@ -290,10 +301,7 @@ impl Daemon {
                         WaylandClientEvent::ModifierChange => {
                             let wl_modifiers = self.wayland_client.get_modifiers();
 
-                            if !wl_modifiers.ctrl && self.required_modifiers.contains(&Modifier::Ctrl) ||
-                               !wl_modifiers.alt && self.required_modifiers.contains(&Modifier::Alt) ||
-                               !wl_modifiers.shift && self.required_modifiers.contains(&Modifier::Shift) ||
-                               !wl_modifiers.logo && self.required_modifiers.contains(&Modifier::Super)
+                            if required_modifier_released(&self.required_modifiers, wl_modifiers)
                             {
                                 if self.visible
                                     && let Some(activation) = self.gui.selected_activation()
@@ -655,6 +663,62 @@ impl Daemon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn held(ctrl: bool, alt: bool, shift: bool, logo: bool) -> Modifiers {
+        Modifiers {
+            ctrl,
+            alt,
+            shift,
+            logo,
+            ..Modifiers::default()
+        }
+    }
+
+    #[test]
+    fn releasing_a_required_modifier_is_detected_for_each_modifier() {
+        let cases = [
+            (
+                Modifier::Ctrl,
+                held(false, true, true, true),
+                held(true, false, false, false),
+            ),
+            (
+                Modifier::Alt,
+                held(true, false, true, true),
+                held(false, true, false, false),
+            ),
+            (
+                Modifier::Shift,
+                held(true, true, false, true),
+                held(false, false, true, false),
+            ),
+            (
+                Modifier::Super,
+                held(true, true, true, false),
+                held(false, false, false, true),
+            ),
+        ];
+        for (modifier, others_only, only_it) in cases {
+            assert!(
+                required_modifier_released(&[modifier], &others_only),
+                "{modifier:?} released"
+            );
+            assert!(!required_modifier_released(&[modifier], &only_it), "{modifier:?} held");
+        }
+    }
+
+    #[test]
+    fn the_switcher_closes_when_any_one_of_several_required_modifiers_is_released() {
+        let both = [Modifier::Ctrl, Modifier::Alt];
+        assert!(!required_modifier_released(&both, &held(true, true, false, false)));
+        assert!(required_modifier_released(&both, &held(true, false, false, false)));
+        assert!(required_modifier_released(&both, &held(false, true, false, false)));
+    }
+
+    #[test]
+    fn nothing_is_released_when_no_modifier_is_required() {
+        assert!(!required_modifier_released(&[], &held(false, false, false, false)));
+    }
 
     #[test]
     fn the_switcher_waits_for_the_show_delay_only_while_modifiers_are_held() {

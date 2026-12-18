@@ -3,6 +3,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use anyhow::Context;
 use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
 use smithay_client_toolkit::shm::slot::Buffer;
 use tokio::sync::mpsc::UnboundedSender;
@@ -56,16 +57,28 @@ enum SurfaceSlot {
     #[default]
     Empty,
     /// Creation runs off-thread; the latest requested size is applied when it lands.
+    /// `request` tells this creation from one started for an earlier Wayland surface.
     Creating {
+        request: u64,
         width: u32,
         height: u32,
     },
     Ready(WgpuSurface),
 }
 
+impl SurfaceSlot {
+    fn is_creating(&self, wanted: u64) -> bool {
+        matches!(self, Self::Creating { request, .. } if *request == wanted)
+    }
+}
+
 pub struct WgpuRenderer {
     state: Arc<WgpuState>,
     maybe_surface: Arc<Mutex<SurfaceSlot>>,
+    /// Held while a creation task uses the raw `wl_surface` pointer.
+    creation: Arc<Mutex<()>>,
+    /// Number of the latest creation.
+    request: u64,
     egui_renderer: Option<egui_wgpu::Renderer>,
     scale: f32,
 }
@@ -120,6 +133,8 @@ impl WgpuRenderer {
         let renderer = Self {
             state: Arc::new(state),
             maybe_surface: Arc::new(Mutex::new(SurfaceSlot::Empty)),
+            creation: Arc::default(),
+            request: 0,
             egui_renderer: None,
             scale: 1.0,
         };
@@ -146,7 +161,10 @@ impl WgpuRenderer {
 
         let surface_format = match surface_caps.formats.contains(&TextureFormat::Rgba8Unorm) {
             true => TextureFormat::Rgba8Unorm,
-            false => surface_caps.formats[0],
+            false => *surface_caps
+                .formats
+                .first()
+                .context("the adapter can't draw to this surface")?,
         };
 
         let alpha_mode = match surface_caps
@@ -204,29 +222,49 @@ impl Renderer for WgpuRenderer {
                     let _ = request_paint.send(());
                     return Ok(());
                 }
-                SurfaceSlot::Creating { width: w, height: h } => {
+                SurfaceSlot::Creating {
+                    width: w, height: h, ..
+                } => {
                     (*w, *h) = (width, height);
                     return Ok(());
                 }
-                SurfaceSlot::Empty => *slot = SurfaceSlot::Creating { width, height },
+                SurfaceSlot::Empty => {
+                    self.request += 1;
+                    *slot = SurfaceSlot::Creating {
+                        request: self.request,
+                        width,
+                        height,
+                    };
+                }
             }
         }
 
         let raw_handles = wayland_client.get_raw_handles()?;
         let state = self.state.clone();
         let maybe_surface = self.maybe_surface.clone();
+        let creation = self.creation.clone();
+        let request = self.request;
 
-        tokio::spawn(async move {
+        tokio::task::spawn_blocking(move || {
+            // `destroy_surface` empties the slot, then waits for this lock. So a slot that
+            // still holds this request means the `wl_surface` outlives the lock.
+            let _creating = creation.lock().unwrap();
+            if !maybe_surface.lock().unwrap().is_creating(request) {
+                return;
+            }
             let created = Self::init_wgpu_surface(&state, raw_handles, width, height);
             let mut slot = maybe_surface.lock().unwrap();
-            let SurfaceSlot::Creating { width, height } = *slot else {
+            let SurfaceSlot::Creating { width, height, .. } = *slot else {
                 // Hidden while the surface was being created.
                 return;
             };
-            let Ok(mut wgpu_surface) = created else {
-                tracing::warn!("Critical error: failed to create wgpu surface.");
-                *slot = SurfaceSlot::Empty;
-                return;
+            let mut wgpu_surface = match created {
+                Ok(wgpu_surface) => wgpu_surface,
+                Err(err) => {
+                    tracing::warn!("Critical error: failed to create wgpu surface: {err:#}");
+                    *slot = SurfaceSlot::Empty;
+                    return;
+                }
             };
             if (wgpu_surface.surface_config.width, wgpu_surface.surface_config.height) != (width, height) {
                 wgpu_surface.surface_config.width = width;
@@ -244,6 +282,8 @@ impl Renderer for WgpuRenderer {
 
     fn destroy_surface(&mut self, _: &mut WaylandClient) -> anyhow::Result<()> {
         *self.maybe_surface.lock().unwrap() = SurfaceSlot::Empty;
+        // The caller destroys the `wl_surface` next; a creation in progress still uses it.
+        drop(self.creation.lock().unwrap());
         Ok(())
     }
 

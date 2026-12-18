@@ -94,6 +94,63 @@ fn required_modifier_released(required: &[Modifier], held: &Modifiers) -> bool {
     })
 }
 
+/// What releasing a required modifier does to an open switcher.
+#[derive(Debug, PartialEq, Eq)]
+enum ModifierRelease {
+    /// Switch to the selection.
+    Activate(Activation),
+    /// Close without choosing.
+    Hide,
+    /// Nothing is open, or a modifier is still held.
+    Ignore,
+}
+
+fn on_modifiers_changed(visible: bool, released: bool, selected: Option<Activation>) -> ModifierRelease {
+    match (visible && released, selected) {
+        (false, _) => ModifierRelease::Ignore,
+        (true, Some(activation)) => ModifierRelease::Activate(activation),
+        (true, None) => ModifierRelease::Hide,
+    }
+}
+
+/// Where the switcher's top edge is pinned after a resize. Restyling centers it
+/// again; once a search makes it shorter than `full_height` the top is pinned
+/// where the full-height window's top is (`monitor_height` is read only then);
+/// an existing pin stays.
+fn pinned_top(
+    top: Option<u32>,
+    restyled: bool,
+    height: u32,
+    full_height: u32,
+    monitor_height: impl FnOnce() -> Option<u32>,
+) -> Option<u32> {
+    let top = if restyled { None } else { top };
+    if top.is_none() && height != full_height {
+        monitor_height().map(|monitor| monitor.saturating_sub(full_height) / 2)
+    } else {
+        top
+    }
+}
+
+/// What to do with a freshly resized preview.
+#[derive(Debug, PartialEq, Eq)]
+enum PreviewAction {
+    /// Show it now.
+    Apply,
+    /// Keep it until the switcher hides, so an open layout doesn't reflow.
+    Hold,
+}
+
+/// A preview is applied at once when the switcher is hidden or it keeps the
+/// item's current preview size; otherwise it waits.
+fn preview_action(visible: bool, current: Option<[usize; 2]>, incoming: [usize; 2]) -> PreviewAction {
+    if !visible || current == Some(incoming) {
+        PreviewAction::Apply
+    } else {
+        PreviewAction::Hold
+    }
+}
+
 /// How long to wait for the compositor's focus token before opening the
 /// settings window without one.
 const TOKEN_WAIT: Duration = Duration::from_millis(500);
@@ -310,15 +367,11 @@ impl Daemon {
                         WaylandClientEvent::ModifierChange => {
                             let wl_modifiers = self.wayland_client.get_modifiers();
 
-                            if required_modifier_released(&self.required_modifiers, wl_modifiers)
-                            {
-                                if self.visible
-                                    && let Some(activation) = self.gui.selected_activation()
-                                {
-                                    self.activate(activation)?;
-                                } else if self.visible {
-                                    self.update_visibility(false)?;
-                                }
+                            let released = required_modifier_released(&self.required_modifiers, wl_modifiers);
+                            match on_modifiers_changed(self.visible, released, self.gui.selected_activation()) {
+                                ModifierRelease::Activate(activation) => self.activate(activation)?,
+                                ModifierRelease::Hide => self.update_visibility(false)?,
+                                ModifierRelease::Ignore => {}
                             }
                         }
                         WaylandClientEvent::TopLevelAdded(id) => {
@@ -377,14 +430,17 @@ impl Daemon {
                     drop(async_fd);
                     drop(read_guard);
                     let size = [preview_image.width() as usize, preview_image.height() as usize];
-                    if !self.visible || self.gui.item_preview_size(id) == Some(size) {
-                        self.pending_previews.remove(&id);
-                        self.gui.update_item_preview(id, preview_image.buffer(), preview_image.width());
-                        if self.visible {
-                            self.request_repaint()?;
+                    match preview_action(self.visible, self.gui.item_preview_size(id), size) {
+                        PreviewAction::Apply => {
+                            self.pending_previews.remove(&id);
+                            self.gui.update_item_preview(id, preview_image.buffer(), preview_image.width());
+                            if self.visible {
+                                self.request_repaint()?;
+                            }
                         }
-                    } else {
-                        self.pending_previews.insert(id, (preview_image.buffer().to_vec(), preview_image.width()));
+                        PreviewAction::Hold => {
+                            self.pending_previews.insert(id, (preview_image.buffer().to_vec(), preview_image.width()));
+                        }
                     }
                 }
                 result = self.ipc_listener.recv() => {
@@ -543,15 +599,12 @@ impl Daemon {
         if (width, height) == self.requested && !restyled {
             return Ok(());
         }
-        if restyled {
-            self.top = None;
-        }
-        if self.top.is_none() && height != full_height {
-            self.top = self
-                .wayland_client
+        let wayland_client = &self.wayland_client;
+        self.top = pinned_top(self.top, restyled, height, full_height, || {
+            wayland_client
                 .get_monitor_size()
-                .map(|(_, monitor_height)| monitor_height.saturating_sub(full_height) / 2);
-        }
+                .map(|(_, monitor_height)| monitor_height)
+        });
         self.requested = (width, height);
         (self.width, self.height) = (width, height);
         self.wayland_client.resize_surface(
@@ -721,6 +774,83 @@ mod tests {
         assert!(!required_modifier_released(&both, &held(true, true, false, false)));
         assert!(required_modifier_released(&both, &held(true, false, false, false)));
         assert!(required_modifier_released(&both, &held(false, true, false, false)));
+    }
+
+    fn sel() -> Option<Activation> {
+        Some(Activation::Window(4))
+    }
+
+    #[test]
+    fn releasing_a_modifier_on_an_open_switcher_activates_the_selection() {
+        assert_eq!(
+            on_modifiers_changed(true, true, sel()),
+            ModifierRelease::Activate(Activation::Window(4))
+        );
+    }
+
+    #[test]
+    fn releasing_a_modifier_with_nothing_selected_just_hides() {
+        assert_eq!(on_modifiers_changed(true, true, None), ModifierRelease::Hide);
+    }
+
+    #[test]
+    fn modifier_changes_are_ignored_while_hidden_or_still_held() {
+        assert_eq!(on_modifiers_changed(false, true, sel()), ModifierRelease::Ignore);
+        assert_eq!(on_modifiers_changed(true, false, sel()), ModifierRelease::Ignore);
+        assert_eq!(on_modifiers_changed(true, false, None), ModifierRelease::Ignore);
+    }
+
+    #[test]
+    fn a_search_shrinking_the_switcher_pins_the_top_of_the_full_height_window() {
+        assert_eq!(pinned_top(None, false, 200, 600, || Some(1000)), Some(200));
+    }
+
+    #[test]
+    fn a_full_height_switcher_stays_centered() {
+        assert_eq!(
+            pinned_top(None, false, 600, 600, || panic!("no monitor read needed")),
+            None
+        );
+    }
+
+    #[test]
+    fn an_existing_pin_is_kept_without_asking_the_monitor() {
+        assert_eq!(
+            pinned_top(Some(150), false, 100, 600, || panic!("no monitor read needed")),
+            Some(150)
+        );
+    }
+
+    #[test]
+    fn restyling_drops_the_pin_and_pins_again_from_the_monitor() {
+        assert_eq!(pinned_top(Some(150), true, 600, 600, || panic!("unused")), None);
+        assert_eq!(pinned_top(Some(150), true, 300, 600, || Some(800)), Some(100));
+    }
+
+    #[test]
+    fn a_window_taller_than_the_monitor_pins_to_the_top_edge() {
+        assert_eq!(pinned_top(None, false, 300, 900, || Some(800)), Some(0));
+    }
+
+    #[test]
+    fn no_known_monitor_leaves_the_top_unpinned() {
+        assert_eq!(pinned_top(None, false, 300, 600, || None), None);
+    }
+
+    #[test]
+    fn a_preview_applies_at_once_while_hidden() {
+        assert_eq!(preview_action(false, Some([10, 10]), [20, 10]), PreviewAction::Apply);
+    }
+
+    #[test]
+    fn a_preview_of_the_same_size_applies_while_open() {
+        assert_eq!(preview_action(true, Some([10, 10]), [10, 10]), PreviewAction::Apply);
+    }
+
+    #[test]
+    fn a_preview_that_changes_the_width_waits_while_open() {
+        assert_eq!(preview_action(true, Some([10, 10]), [20, 10]), PreviewAction::Hold);
+        assert_eq!(preview_action(true, None, [20, 10]), PreviewAction::Hold);
     }
 
     #[test]

@@ -902,14 +902,7 @@ impl Dispatch<ZcosmicToplevelHandleV1, u32> for WaylandClient {
             return;
         };
 
-        let activated = zcosmic_toplevel_handle_v1::State::Activated as u32;
-        let is_active = window_state
-            .chunks_exact(4)
-            .any(|bytes| u32::from_ne_bytes(bytes.try_into().unwrap()) == activated);
-
-        // State is re-sent on every change (maximize, workspace...); only a change
-        // of which window is active counts as an activation.
-        if is_active && state.active_toplevel != Some(*id) {
+        if became_active(&window_state, state.active_toplevel, *id) {
             state.active_toplevel = Some(*id);
             state.wl_tx.send(WaylandClientEvent::TopLevelActivated(*id)).unwrap();
         }
@@ -1075,9 +1068,45 @@ impl Dispatch<XdgActivationTokenV1, ()> for WaylandClient {
     }
 }
 
+/// Whether a toplevel's state list makes it the newly active window. State is
+/// re-sent on every change (maximize, workspace...); only a change of which
+/// window is active counts.
+fn became_active(window_state: &[u8], active: Option<u32>, id: u32) -> bool {
+    let activated = zcosmic_toplevel_handle_v1::State::Activated as u32;
+    let is_active = window_state
+        .chunks_exact(4)
+        .any(|bytes| u32::from_ne_bytes(bytes.try_into().unwrap()) == activated);
+    is_active && active != Some(id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn state_list(states: &[zcosmic_toplevel_handle_v1::State]) -> Vec<u8> {
+        states.iter().flat_map(|s| (*s as u32).to_ne_bytes()).collect()
+    }
+
+    #[test]
+    fn a_window_whose_state_lists_activated_becomes_active() {
+        use zcosmic_toplevel_handle_v1::State;
+        let list = state_list(&[State::Maximized, State::Activated]);
+        assert!(became_active(&list, None, 7));
+        assert!(became_active(&list, Some(3), 7));
+    }
+
+    #[test]
+    fn a_state_list_without_activated_does_not_activate() {
+        use zcosmic_toplevel_handle_v1::State;
+        assert!(!became_active(&state_list(&[State::Maximized]), None, 7));
+        assert!(!became_active(&[], None, 7));
+    }
+
+    #[test]
+    fn the_window_that_is_already_active_is_not_activated_again() {
+        use zcosmic_toplevel_handle_v1::State;
+        assert!(!became_active(&state_list(&[State::Activated]), Some(7), 7));
+    }
 
     #[test]
     fn each_pickable_format_converts_to_rgb_channel_order() {

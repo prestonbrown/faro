@@ -280,7 +280,7 @@ impl ConfigHandle {
         let path = Some(config_path.clone());
 
         tokio::spawn(async move {
-            use notify::{Event, EventKind};
+            use notify::Event;
 
             let Some(config_dir) = config_path.parent().map(Path::to_path_buf) else {
                 return;
@@ -335,8 +335,7 @@ impl ConfigHandle {
                 tokio::select! {
                     Some(event) = async_rx.recv() => {
                         if let Ok(Event { kind, paths, .. }) = event
-                            && !matches!(kind, EventKind::Access(_))
-                            && paths.iter().any(|p| p.file_name().is_some_and(|n| names.iter().any(|m| m == n)))
+                            && is_config_change(&kind, &paths, &names)
                             && event_tx.send(ConfigEvent::Updated).is_err()
                         {
                             break;
@@ -395,8 +394,71 @@ pub fn serialized_name<T: Serialize>(value: &T) -> String {
     }
 }
 
+/// Whether a file-system event touches the config file: anything but a plain
+/// read, on a path whose file name is one of the watched `names`.
+fn is_config_change(kind: &notify::EventKind, paths: &[std::path::PathBuf], names: &[std::ffi::OsString]) -> bool {
+    !matches!(kind, notify::EventKind::Access(_))
+        && paths
+            .iter()
+            .any(|p| p.file_name().is_some_and(|n| names.iter().any(|m| m == n)))
+}
+
 #[cfg(test)]
 mod tests {
+    use notify::{
+        EventKind,
+        event::{AccessKind, CreateKind, ModifyKind, RemoveKind},
+    };
+    use std::{ffi::OsString, path::PathBuf};
+
+    fn names() -> Vec<OsString> {
+        vec![OsString::from("faro.toml")]
+    }
+
+    #[test]
+    fn writes_creates_and_removals_of_the_config_file_count_as_changes() {
+        let paths = [PathBuf::from("/cfg/faro/faro.toml")];
+        for kind in [
+            EventKind::Modify(ModifyKind::Any),
+            EventKind::Create(CreateKind::File),
+            EventKind::Remove(RemoveKind::File),
+        ] {
+            assert!(super::is_config_change(&kind, &paths, &names()), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn reading_the_config_file_is_not_a_change() {
+        let paths = [PathBuf::from("/cfg/faro/faro.toml")];
+        assert!(!super::is_config_change(
+            &EventKind::Access(AccessKind::Any),
+            &paths,
+            &names()
+        ));
+    }
+
+    #[test]
+    fn events_on_other_files_in_the_directory_are_not_changes() {
+        let paths = [PathBuf::from("/cfg/faro/other.toml"), PathBuf::from("/cfg/faro")];
+        assert!(!super::is_config_change(
+            &EventKind::Modify(ModifyKind::Any),
+            &paths,
+            &names()
+        ));
+    }
+
+    #[test]
+    fn one_matching_path_among_several_is_enough() {
+        let paths = [
+            PathBuf::from("/cfg/faro/faro.toml.tmp"),
+            PathBuf::from("/other/faro.toml"),
+        ];
+        assert!(super::is_config_change(
+            &EventKind::Modify(ModifyKind::Any),
+            &paths,
+            &names()
+        ));
+    }
     #[test]
     fn faro_owns_exactly_the_top_level_keys_of_its_config() {
         let table = toml::Value::try_from(Config::default()).unwrap();

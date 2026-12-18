@@ -158,7 +158,16 @@ pub fn save_style(path: &Path, style: Style) -> anyhow::Result<()> {
     let mut doc = text
         .parse::<toml_edit::DocumentMut>()
         .context("config file is not valid TOML; not overwriting it")?;
-    doc["style"] = toml_edit::value(style_name(style));
+    match doc.get_mut("style").and_then(toml_edit::Item::as_value_mut) {
+        // Replacing the value in place keeps the spacing and any comment
+        // after it on the line.
+        Some(value) => {
+            let decor = value.decor().clone();
+            *value = style_name(style).into();
+            *value.decor_mut() = decor;
+        }
+        None => doc["style"] = toml_edit::value(style_name(style)),
+    }
 
     let dir = path.parent().context("config path has no parent directory")?;
     fs::create_dir_all(dir)?;
@@ -445,5 +454,13 @@ mod tests {
         let text = fs::read_to_string(&real).unwrap();
         assert!(text.contains("# mine") && text.contains("style = \"fan\""), "{text}");
         assert_eq!(fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn set_style_keeps_a_comment_on_the_style_line() {
+        let dir = TempDir::new("trailing");
+        fs::write(dir.file(), "style = \"grid\"  # my pick\n").unwrap();
+        save_style(&dir.file(), Style::Strip).unwrap();
+        assert_eq!(fs::read_to_string(dir.file()).unwrap(), "style = \"strip\"  # my pick\n");
     }
 }

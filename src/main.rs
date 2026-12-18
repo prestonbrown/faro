@@ -34,8 +34,8 @@ enum Commands {
 
         /// Stay open after the modifiers are released; pick with Enter or a
         /// click, close with Escape
-        #[arg(long, conflicts_with = "modifiers_held")]
-        pinned: bool,
+        #[arg(long, alias = "pinned", conflicts_with = "modifiers_held")]
+        stay_open: bool,
 
         /// Layout for this opening; defaults to `style` in the config file
         #[arg(long, value_enum)]
@@ -89,7 +89,7 @@ async fn main() {
             next,
             previous,
             modifiers_held,
-            pinned,
+            stay_open,
             style,
         } => {
             let direction = if *next {
@@ -104,7 +104,7 @@ async fn main() {
 
             match FaroIpc::send_command(IpcCommand::Show {
                 direction,
-                modifiers: if *pinned {
+                modifiers: if *stay_open {
                     Vec::new()
                 } else {
                     modifiers_held.clone()

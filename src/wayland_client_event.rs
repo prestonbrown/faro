@@ -101,8 +101,12 @@ impl WaylandClientEvent {
             Keysym::Tab | Keysym::ISO_Left_Tab => egui::Key::Tab,
             Keysym::Return | Keysym::KP_Enter => egui::Key::Enter,
             Keysym::Escape => egui::Key::Escape,
-            // Shift+` reports the tilde keysym.
-            Keysym::grave | Keysym::asciitilde => egui::Key::Backtick,
+            // Alt+` cycles one app's windows; without Alt the key types into
+            // the search. Shift+` reports the tilde keysym, and layouts where
+            // grave is a dead key report the dead keysyms.
+            Keysym::grave | Keysym::asciitilde | Keysym::dead_grave | Keysym::dead_tilde if modifiers.alt => {
+                egui::Key::Backtick
+            }
             _ => {
                 let text = key_event.utf8.filter(|t| pressed && !t.chars().any(char::is_control));
                 match text {
@@ -121,5 +125,31 @@ impl WaylandClientEvent {
         };
 
         Ok(Self::Egui(vec![event]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(keysym: Keysym, utf8: &str, alt: bool) -> Vec<egui::Event> {
+        let event = KeyEvent { time: 0, raw_code: 0, keysym, utf8: Some(utf8.into()) };
+        let modifiers = Modifiers { alt, ..Default::default() };
+        match WaylandClientEvent::from_wl_key_event(event, true, false, modifiers) {
+            Ok(WaylandClientEvent::Egui(events)) => events,
+            _ => Vec::new(),
+        }
+    }
+
+    fn is_backtick(events: &[egui::Event]) -> bool {
+        matches!(events, [egui::Event::Key { key: egui::Key::Backtick, .. }])
+    }
+
+    #[test]
+    fn grave_cycles_with_alt_and_types_without_it() {
+        assert!(is_backtick(&key(Keysym::grave, "`", true)));
+        assert!(is_backtick(&key(Keysym::dead_grave, "", true)));
+        assert!(matches!(&key(Keysym::grave, "`", false)[..], [egui::Event::Text(t)] if t == "`"));
+        assert!(matches!(&key(Keysym::asciitilde, "~", false)[..], [egui::Event::Text(t)] if t == "~"));
     }
 }

@@ -82,18 +82,19 @@ WindowSwitcherPrevious: "/usr/bin/faro show --previous || cosmic-launcher shift-
 
 | Key | Action |
 |---|---|
-| Tab, Shift+Tab, arrow keys | Move the selection |
-| ` (with Alt held) | Next window of the same app; Shift+` goes back |
+| Tab, Shift+Tab | Move between open windows |
+| Arrow keys | Move the selection, including into the Pinned and Recently closed sections |
+| Alt+` | Next window of the same app; Alt+Shift+` goes back |
 | 1–9 | Select a window by its number |
-| Typing | Filter by window title or app ID |
-| Enter, or releasing Alt | Switch to the selected window |
+| Typing | Filter by window title, app ID or app name |
+| Enter, or releasing Alt | Open the selection: switch to the window, or start the app |
 | Escape | Close the switcher |
 
-The grid, icons and list layouts can show two more sections besides the open windows. "Pinned" comes first and lists the apps in the `pinned` config option, with a dot on apps that have an open window. "Recently closed" comes last and lists the five most recently closed windows since Faro started, dimmed and with the time they closed. Choosing a pinned app switches to its most recent window, or starts the app if it has none. Choosing a closed window starts its app. Tab, Shift+Tab and releasing Alt only move between open windows; use the arrow keys or the mouse to reach the other two sections. Typing also searches them, after the open windows.
+The grid, icons and list layouts can show two more sections besides the open windows. "Pinned" comes first and lists the apps in the `pinned` config option, with a dot on apps that have an open window. "Recently closed" comes last and lists the five most recently closed windows since Faro started, dimmed and with the time they closed. Choosing a pinned app switches to its most recent window, or starts the app if it has none. Choosing a closed window starts its app. Tab and Shift+Tab stay on open windows; use the arrow keys or the mouse to reach the other two sections. Typing also searches them, after the open windows.
 
 You can also click a window to switch to it. In the grid layout, the × on a thumbnail closes that window.
 
-`faro show --pinned` keeps the switcher open without Alt held down. Use it to open the switcher from a panel button or a script.
+`faro show --stay-open` keeps the switcher open without Alt held down. Use it to open the switcher from a panel button or a script.
 
 ## Configuration
 

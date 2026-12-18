@@ -217,6 +217,8 @@ pub struct InstallReport {
 struct SetupPaths {
     shortcuts: Option<PathBuf>,
     autostart: Option<PathBuf>,
+    /// The package's autostart entry; when it exists, the user's own is not needed.
+    system_autostart: PathBuf,
     marker: Option<PathBuf>,
 }
 
@@ -225,6 +227,7 @@ impl SetupPaths {
         Self {
             shortcuts: shortcuts_path(),
             autostart: user_autostart_path(),
+            system_autostart: PathBuf::from(SYSTEM_AUTOSTART),
             marker: marker_path(),
         }
     }
@@ -261,7 +264,7 @@ fn install_at(exe: &Path, paths: &SetupPaths) -> anyhow::Result<InstallReport> {
 
     // A package install provides a system autostart entry; otherwise add the user's own.
     if let Some(autostart) = &paths.autostart {
-        let system = Path::new(SYSTEM_AUTOSTART).exists();
+        let system = paths.system_autostart.exists();
         if system && is_our_autostart_override(autostart) {
             fs::remove_file(autostart)?;
         } else if !system && !autostart.exists() {
@@ -368,6 +371,7 @@ mod tests {
         let paths = SetupPaths {
             shortcuts: Some(dir.join("system_actions")),
             autostart: Some(dir.join("autostart/faro.desktop")),
+            system_autostart: dir.join("no-system-autostart"),
             marker: Some(dir.join("state/setup-done")),
         };
         (dir, paths)
@@ -380,11 +384,13 @@ mod tests {
         let report = install_at(Path::new("/opt/faro/faro"), &paths).unwrap();
 
         let shortcuts = fs::read_to_string(paths.shortcuts.as_ref().unwrap()).unwrap();
+        let autostart = fs::read_to_string(paths.autostart.as_ref().unwrap()).unwrap();
         let _ = fs::remove_dir_all(&dir);
         assert!(!report.alt_tab_taken_by_other);
         assert!(shortcuts.contains("\"/opt/faro/faro show --next"), "{shortcuts}");
         assert!(shortcuts.contains("/opt/faro/faro show --previous"), "{shortcuts}");
         assert!(!shortcuts.contains("faro-settings"));
+        assert!(autostart.contains("Exec=/opt/faro/faro daemon\n"), "{autostart}");
     }
 
     #[test]

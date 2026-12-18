@@ -51,6 +51,8 @@ enum Message {
     WidthUnit(usize),
     Backend(usize),
     Pin(PinOp),
+    /// App icons found in the background, by app id.
+    IconsResolved(Vec<(String, Option<PathBuf>)>),
     OpenPicker,
     ClosePicker,
     PickerQuery(String),
@@ -67,6 +69,7 @@ enum Message {
 /// A pinned app as listed: its display name and icon, looked up when the
 /// list changes rather than on every redraw.
 struct PinRow {
+    app_id: String,
     name: String,
     icon: Option<PathBuf>,
 }
@@ -92,6 +95,7 @@ impl App {
             .pinned
             .iter()
             .map(|app_id| PinRow {
+                app_id: app_id.clone(),
                 name: IconHelper::desktop_entry_for_app_id(app_id)
                     .and_then(|entry| entry.name().map(str::to_owned))
                     .unwrap_or_else(|| app_id.clone()),
@@ -159,7 +163,7 @@ impl cosmic::Application for App {
                 .map(|entry| AppChoice {
                     app_id: entry.app_id().to_owned(),
                     name: entry.name().unwrap_or(entry.app_id()).to_owned(),
-                    icon: IconHelper::icon_path_for_app_id(entry.app_id()),
+                    icon: None,
                 })
                 .collect(),
             pinned_rows: Vec::new(),
@@ -169,7 +173,22 @@ impl cosmic::Application for App {
         };
         app.rebuild_pinned_rows();
         let title = app.set_window_title("Faro Settings".into(), app.core.main_window_id().unwrap());
-        (app, title)
+        let app_ids: Vec<String> = app.apps.iter().map(|app| app.app_id.clone()).collect();
+        let icons = cosmic::task::future(async move {
+            let found = tokio::task::spawn_blocking(move || {
+                app_ids
+                    .into_iter()
+                    .map(|app_id| {
+                        let icon = IconHelper::icon_path_for_app_id(&app_id);
+                        (app_id, icon)
+                    })
+                    .collect()
+            })
+            .await
+            .unwrap_or_default();
+            Message::IconsResolved(found)
+        });
+        (app, Task::batch([title, icons]))
     }
 
     fn header_end(&self) -> Vec<Element<'_, Message>> {
@@ -178,6 +197,16 @@ impl cosmic::Application for App {
                 .on_press(Message::ShowSwitcher)
                 .into(),
         ]
+    }
+
+    /// A second `faro settings` lands here. The activation token it carried
+    /// has already been used to raise the window; without one the best the
+    /// window can do is ask for focus.
+    fn dbus_activation(&mut self, _message: cosmic::dbus_activation::Message) -> Task<Message> {
+        match self.core.main_window_id() {
+            Some(id) => cosmic::iced::window::gain_focus(id),
+            None => Task::none(),
+        }
     }
 
     fn subscription(&self) -> cosmic::iced::Subscription<Message> {
@@ -204,6 +233,7 @@ impl cosmic::Application for App {
                 }
             }
             Message::Pin(op) => self.edit(|store| store.pins(op)),
+            Message::IconsResolved(icons) => model::fill_icons(&mut self.apps, icons),
             Message::OpenPicker => self.picker = Some(String::new()),
             Message::ClosePicker => self.picker = None,
             Message::PickerQuery(query) => self.picker = Some(query),
@@ -330,15 +360,15 @@ impl App {
                     .push(widget::text::body(pin.name.as_str()).width(Length::Fill))
                     .push(
                         widget::button::icon(widget::icon::from_name("go-up-symbolic"))
-                            .on_press_maybe((i > 0).then_some(Message::Pin(PinOp::Up(i)))),
+                            .on_press_maybe((i > 0).then_some(Message::Pin(PinOp::Up(pin.app_id.clone())))),
                     )
                     .push(
                         widget::button::icon(widget::icon::from_name("go-down-symbolic"))
-                            .on_press_maybe((i < last).then_some(Message::Pin(PinOp::Down(i)))),
+                            .on_press_maybe((i < last).then_some(Message::Pin(PinOp::Down(pin.app_id.clone())))),
                     )
                     .push(
                         widget::button::icon(widget::icon::from_name("edit-delete-symbolic"))
-                            .on_press(Message::Pin(PinOp::Remove(i))),
+                            .on_press(Message::Pin(PinOp::Remove(pin.app_id.clone()))),
                     ),
             );
         }

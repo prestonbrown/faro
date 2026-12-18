@@ -144,7 +144,7 @@ fn load_config_or_default(path: &Path) -> Config {
 
 /// Sets the style, as chosen from the switcher's toolbar; see `set_config_value`.
 pub fn save_style(path: &Path, style: Style) -> anyhow::Result<()> {
-    set_config_value(path, &["style"], style_name(style).into())
+    set_config_value(path, &["style"], style_name(style).into()).map(drop)
 }
 
 /// Sets the value at `keys` (e.g. `["window", "padding"]`) in the file at
@@ -152,8 +152,13 @@ pub fn save_style(path: &Path, style: Style) -> anyhow::Result<()> {
 /// else the user wrote is kept as is. The file is replaced atomically, and a
 /// file that is not valid TOML is left alone. When `path` is a symlink, the
 /// file it points to is the one replaced, so the link stays, and the file
-/// keeps its permissions.
-pub fn set_config_value(path: &Path, keys: &[&str], new: toml_edit::Value) -> anyhow::Result<()> {
+/// keeps its permissions. Returns the metadata of the file as written, so
+/// the caller can tell its own write from a later one.
+pub fn set_config_value(
+    path: &Path,
+    keys: &[&str],
+    new: toml_edit::Value,
+) -> anyhow::Result<fs::Metadata> {
     let (last, parents) = keys.split_last().context("no key to set")?;
     edit_config(path, |doc| {
         // `TableLike` covers inline tables (`window = { padding = 30 }`) too.
@@ -199,6 +204,7 @@ pub fn reset_config(path: &Path) -> anyhow::Result<()> {
         }
         Ok(())
     })
+    .map(drop)
 }
 
 /// Parses the file (empty when missing), applies `edit`, and writes the
@@ -206,7 +212,7 @@ pub fn reset_config(path: &Path) -> anyhow::Result<()> {
 fn edit_config(
     path: &Path,
     edit: impl FnOnce(&mut toml_edit::DocumentMut) -> anyhow::Result<()>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<fs::Metadata> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let path = target.as_path();
     let text = match fs::read_to_string(path) {
@@ -226,11 +232,14 @@ fn edit_config(
     if let Ok(metadata) = fs::metadata(path) {
         fs::set_permissions(&tmp, metadata.permissions())?;
     }
+    // The temporary file becomes the config file, so this is the new file's
+    // metadata whatever else touches the path afterwards.
+    let written = fs::metadata(&tmp)?;
     if let Err(err) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(err.into());
     }
-    Ok(())
+    Ok(written)
 }
 
 /// The config file's path for the current user (`$XDG_CONFIG_HOME/faro/faro.toml`).
@@ -586,6 +595,20 @@ mod tests {
         assert!(set_config_value(&dir.file(), &["window", "padding"], 1.into()).is_err());
 
         assert_eq!(fs::read_to_string(dir.file()).unwrap(), "[window\npadding = \n");
+    }
+
+    #[test]
+    fn a_write_returns_the_metadata_of_the_file_it_wrote() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = TempDir::new("returned-metadata");
+        fs::write(dir.file(), "style = \"grid\"\n").unwrap();
+        let before = fs::metadata(dir.file()).unwrap();
+
+        let written = set_config_value(&dir.file(), &["style"], "fan".into()).unwrap();
+
+        let now = fs::metadata(dir.file()).unwrap();
+        assert_eq!((written.ino(), written.len()), (now.ino(), now.len()));
+        assert_ne!(written.ino(), before.ino(), "the file is replaced, not rewritten in place");
     }
 
     #[test]

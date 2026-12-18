@@ -3,6 +3,7 @@
 
 use std::{
     fs,
+    os::unix::fs::MetadataExt,
     path::PathBuf,
     time::SystemTime,
 };
@@ -152,7 +153,7 @@ impl WidthUnit {
     pub const NAMES: [&str; 2] = ["% of screen", "Pixels"];
     /// Width chosen when the user switches to the unit.
     const DEFAULT_PERCENT: u32 = 50;
-    const DEFAULT_PIXELS: u32 = 1600;
+    const DEFAULT_PIXELS: u32 = 1200;
 
     pub fn index(self) -> usize {
         self as usize
@@ -244,6 +245,16 @@ pub struct AppChoice {
     pub icon: Option<PathBuf>,
 }
 
+/// Sets the icon of each app in `apps` that `icons` has an entry for.
+pub fn fill_icons(apps: &mut [AppChoice], icons: Vec<(String, Option<PathBuf>)>) {
+    let mut icons: std::collections::HashMap<_, _> = icons.into_iter().collect();
+    for app in apps {
+        if let Some(icon) = icons.remove(&app.app_id) {
+            app.icon = icon;
+        }
+    }
+}
+
 /// The apps whose name or id contains `query` (ignoring case), minus the
 /// ones already pinned, ordered by name.
 pub fn matching_apps<'a>(apps: &'a [AppChoice], query: &str, pinned: &[String]) -> Vec<&'a AppChoice> {
@@ -259,31 +270,41 @@ pub fn matching_apps<'a>(apps: &'a [AppChoice], query: &str, pinned: &[String]) 
     found
 }
 
-/// A change to the pinned list.
+/// A change to the pinned list, naming the app it concerns so it still means
+/// the same row if the list changed since the window last looked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PinOp {
-    Up(usize),
-    Down(usize),
-    Remove(usize),
+    Up(String),
+    Down(String),
+    Remove(String),
     Add(String),
 }
 
 impl PinOp {
     fn apply(&self, list: &mut Vec<String>) -> bool {
+        fn position(list: &[String], app_id: &str) -> Option<usize> {
+            list.iter().position(|id| id == app_id)
+        }
         match self {
-            PinOp::Up(i) => move_up(list, *i),
-            PinOp::Down(i) => move_down(list, *i),
-            PinOp::Remove(i) => remove(list, *i),
+            PinOp::Up(app_id) => position(list, app_id).is_some_and(|i| move_up(list, i)),
+            PinOp::Down(app_id) => position(list, app_id).is_some_and(|i| move_down(list, i)),
+            PinOp::Remove(app_id) => position(list, app_id).is_some_and(|i| remove(list, i)),
             PinOp::Add(app_id) => add(list, app_id),
         }
     }
 }
 
+fn stamp_from(meta: &fs::Metadata) -> Stamp {
+    Some((meta.modified().ok()?, meta.len(), meta.ino()))
+}
+
 /// A key to write and its value.
 type Edit = (&'static [&'static str], toml_edit::Value);
 
-/// Size and modification time of the config file, to notice outside edits.
-type Stamp = Option<(SystemTime, u64)>;
+/// Modification time, size and inode of the config file, to notice outside
+/// edits. Writers replace the file by renaming a new one into place, so the
+/// inode changes even when the size and the time do not.
+type Stamp = Option<(SystemTime, u64, u64)>;
 
 /// The config file as the window sees it. Every edit first re-reads the file
 /// and applies the change to what it holds now, so a stale copy is never
@@ -327,8 +348,7 @@ impl Store {
     }
 
     fn stamp_of(&self) -> Stamp {
-        let meta = fs::metadata(self.path.as_ref()?).ok()?;
-        Some((meta.modified().ok()?, meta.len()))
+        stamp_from(&fs::metadata(self.path.as_ref()?).ok()?)
     }
 
     /// Reads the file. On failure the previous config stays on display and
@@ -374,10 +394,10 @@ impl Store {
         };
         let path = self.path.clone().expect("a loaded config has a path");
         match config_worker::set_config_value(&path, keys, value) {
-            Ok(()) => {
+            Ok(written) => {
                 self.config = fresh;
                 self.action_error = None;
-                self.stamp = self.stamp_of();
+                self.stamp = stamp_from(&written);
             }
             Err(err) => self.action_error = Some(format!("{err:#}")),
         }
@@ -690,7 +710,7 @@ mod tests {
         // Another window or an editor changes the file; this store has not looked yet.
         fs::write(&file.0, "pinned = [\"a\", \"b\", \"c\"]\n[window]\ngap = [10, 40]\n").unwrap();
 
-        store.pins(PinOp::Up(1));
+        store.pins(PinOp::Up("b".into()));
         store.set_number(NumField::GapHorizontal, 15);
 
         let reread = file.store();
@@ -732,7 +752,7 @@ mod tests {
         let mut store = file.store();
 
         store.set_width_unit(WidthUnit::Pixels);
-        assert!(file.store().config().window.max_width > 100);
+        assert_eq!(file.store().config().window.max_width, 1200);
         store.set_width_unit(WidthUnit::Percent);
         let percent = file.store().config().window.max_width;
         assert!((1..=100).contains(&percent), "{percent}");
@@ -757,5 +777,49 @@ mod tests {
         let file = TempFile::new("layout", None);
         file.store().set_style(Style::Carousel);
         assert_eq!(file.text().trim(), "style = \"carousel\"");
+    }
+
+    #[test]
+    fn pin_ops_follow_the_app_not_a_row_that_has_since_moved() {
+        let file = TempFile::new("pin-ids", Some("pinned = [\"a\", \"b\", \"c\"]\n"));
+        let mut store = file.store();
+        // "a" is deleted elsewhere; the window still shows a, b, c.
+        fs::write(&file.0, "pinned = [\"b\", \"c\"]\n").unwrap();
+
+        store.pins(PinOp::Remove("c".into()));
+        assert_eq!(file.store().config().pinned, ["b"], "c goes, not whatever sits in row 3");
+
+        store.pins(PinOp::Remove("a".into()));
+        store.pins(PinOp::Up("zzz".into()));
+        assert_eq!(file.store().config().pinned, ["b"], "an app no longer pinned is left alone");
+    }
+
+    #[test]
+    fn a_same_size_rewrite_in_the_same_instant_is_still_noticed() {
+        let file = TempFile::new("same-size", Some("style = \"grid\"\n"));
+        let mut store = file.store();
+        let mtime = fs::metadata(&file.0).unwrap().modified().unwrap();
+
+        // What the daemon does: a new file renamed into place.
+        let replacement = file.0.with_extension("new");
+        fs::write(&replacement, "style = \"list\"\n").unwrap();
+        fs::File::options().write(true).open(&replacement).unwrap().set_modified(mtime).unwrap();
+        fs::rename(&replacement, &file.0).unwrap();
+
+        assert!(store.refresh_if_changed());
+        assert_eq!(store.config().style, Style::List);
+    }
+
+    #[test]
+    fn icons_found_later_are_filled_in_by_app_id() {
+        let mut apps = vec![
+            AppChoice { app_id: "a".into(), name: "A".into(), icon: None },
+            AppChoice { app_id: "b".into(), name: "B".into(), icon: None },
+        ];
+
+        fill_icons(&mut apps, vec![("b".into(), Some(PathBuf::from("/icons/b.svg"))), ("zzz".into(), None)]);
+
+        assert_eq!(apps[0].icon, None);
+        assert_eq!(apps[1].icon, Some(PathBuf::from("/icons/b.svg")));
     }
 }

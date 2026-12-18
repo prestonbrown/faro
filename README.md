@@ -1,5 +1,29 @@
 # alttabway
 
+> **This fork (branch `cosmic`)** runs on the COSMIC desktop: live per-window
+> thumbnails through `ext-image-copy-capture`, the COSMIC accent color and
+> fonts, background blur, crisp rendering at fractional scales, search as you
+> type, and six layouts:
+>
+> | style | what it shows |
+> |---|---|
+> | `grid` | live thumbnails in rows, number badges, close button |
+> | `icons` | large icons with two-line titles |
+> | `strip` | one row of icons, the selection's title underneath |
+> | `list` | icon, title and when each window was last used |
+> | `carousel` | 3D cover flow, the selection facing you, with reflections |
+> | `fan` | windows dealt like a hand of cards; sibling windows of the selected app are outlined and each card says how long ago it was used |
+>
+> Pick one with `style = "fan"` in `~/.config/alttabway/alttabway.toml`, per
+> hotkey with `alttabway show --next --style carousel`, or from the buttons at
+> the top right of the switcher (the choice is saved). Keys: Tab / arrows move,
+> 1-9 jump, typing filters, Enter picks, Escape closes. `show --pinned` keeps
+> the switcher open after the modifier is released.
+>
+> COSMIC setup: run `alttabway daemon` at login and point the window switcher
+> actions in `~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions`
+> at `alttabway show --next` / `--previous`.
+
 [![GitHub](https://img.shields.io/badge/github-radiantly%2Falttabway-8da0cb?logo=github)](https://github.com/radiantly/alttabway) [![Crates.io](https://img.shields.io/crates/v/alttabway)](https://crates.io/crates/alttabway)
 
 Finally, an alt-tab window switcher with actual window previews. Currently supported compositors: Hyprland, Sway.

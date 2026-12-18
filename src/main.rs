@@ -41,6 +41,9 @@ enum Commands {
         #[arg(long, value_enum)]
         style: Option<Style>,
     },
+
+    /// Close the switcher without switching windows
+    Hide,
 }
 
 #[tokio::main(flavor = "multi_thread")]
@@ -55,6 +58,11 @@ async fn main() {
             tracing::debug!("requesting daemon start");
             if let Err(err) = Daemon::start().await {
                 tracing::info!("Exiting: {}", err);
+            }
+        }
+        Commands::Hide => {
+            if let Err(err) = AlttabwayIpc::send_command(IpcCommand::Hide).await {
+                tracing::warn!("Please check if the alttabway daemon is running. Error: {}", err);
             }
         }
         Commands::Show {

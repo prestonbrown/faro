@@ -910,12 +910,12 @@ fn draw_carousel(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCt
     let palette = ctx.palette;
     let header = 40.0;
     let pad = 10.0;
-    let thumb_height = stage.height() * 0.56;
-    let typical_width = thumb_height * 1.6;
+    let thumb_height = stage.height() * 0.6;
+    let typical_width = thumb_height * 1.6 + pad * 2.0;
     let focal = stage.width() * 1.1;
-    let center = pos2(stage.center().x, stage.min.y + stage.height() * 0.42);
+    let center = pos2(stage.center().x, stage.min.y + stage.height() * 0.43);
     let spread = ease_out_cubic(layout.open_progress);
-    let painter = painter.with_clip_rect(stage.expand(4.0));
+    let stage_painter = painter.with_clip_rect(stage.expand(4.0));
 
     // Far cards first so nearer ones cover them.
     let mut order: Vec<usize> = (0..layout.visible.len()).collect();
@@ -929,9 +929,10 @@ fn draw_carousel(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCt
         let near = d.abs().min(1.0);
         let beyond = (d.abs() - 1.0).max(0.0);
         let side = d.signum();
-        let x = side * (near * 0.62 * typical_width + beyond * 0.2 * typical_width) * spread;
-        let z = near * 0.55 * typical_width + beyond * 0.07 * typical_width;
-        let angle = -side * near * 62f32.to_radians();
+        // Neighbors tuck in beside the center card; further ones stack behind them.
+        let x = side * (near * 0.74 * typical_width + beyond * 0.24 * typical_width) * spread;
+        let z = near * 0.35 * typical_width + beyond * 0.1 * typical_width;
+        let angle = -side * near * 50f32.to_radians();
         let size = stage_card_size(item, thumb_height, header, pad);
         let project = |p: Pos2, mirror: bool| {
             let u = p.x - size.x / 2.0;
@@ -955,7 +956,7 @@ fn draw_carousel(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCt
                 let t = ((vertex.pos.y - top) / (bottom - top).max(1.0)).clamp(0.0, 1.0);
                 vertex.color = vertex.color.gamma_multiply(0.22 * (1.0f32 - t).powi(2));
             }
-            painter.add(Shape::mesh(mesh));
+            stage_painter.add(Shape::mesh(mesh));
         }
 
         let spec = CardSpec {
@@ -968,11 +969,11 @@ fn draw_carousel(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCt
             badge: (position < 9).then_some(position + 1),
             age: age_label(item.last_active(), ctx.now),
         };
-        draw_warped_card(ui, &painter, ctx, &spec, &map);
+        draw_warped_card(ui, &stage_painter, ctx, &spec, &map);
         let local = Rect::from_min_size(Pos2::ZERO, size);
         if layout.selected_item == Some(position) && d.abs() < 0.5 {
             let stroke = Stroke::new(2.5, palette.accent.gamma_multiply(1.0 - d.abs() * 2.0));
-            painter.add(warped_outline(local, STAGE_RADIUS, &map, stroke));
+            stage_painter.add(warped_outline(local, STAGE_RADIUS, &map, stroke));
         }
         let corners = [map(local.left_top()), map(local.right_top()), map(local.right_bottom()), map(local.left_bottom())];
         stage_target(ui, ctx, pointer, corners, position, item);
@@ -990,12 +991,16 @@ fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, po
     let palette = ctx.palette;
     let header = 38.0;
     let pad = 10.0;
-    let thumb_height = stage.height() * 0.5;
-    let radius = stage.height() * 1.9;
-    let pivot = pos2(stage.center().x, stage.max.y + radius - stage.height() * 0.62);
+    let thumb_height = stage.height() * 0.52;
+    let radius = stage.height() * 3.0;
+    let lift_height = stage.height() * 0.06;
+    let card_height = header + thumb_height + pad;
+    // The raised card's top sits just under the stage's top edge.
+    let selected_center_y = stage.min.y + 24.0 + card_height * 1.08 / 2.0;
+    let pivot = pos2(stage.center().x, selected_center_y + radius + lift_height);
     let spread = ease_out_cubic(layout.open_progress);
-    let step = 10f32.to_radians();
-    let painter = painter.with_clip_rect(stage.expand(4.0));
+    let step = 6f32.to_radians();
+    let stage_painter = painter.with_clip_rect(stage.expand(4.0));
     let selected_app = layout
         .selected_item
         .map(|position| layout.items[layout.visible[position]].get_app_id());
@@ -1011,7 +1016,7 @@ fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, po
         let angle = d * step * spread;
         let scale = 0.92 + 0.16 * lift;
         let size = stage_card_size(item, thumb_height, header, pad);
-        let arc_radius = radius + lift * stage.height() * 0.12;
+        let arc_radius = radius + lift * lift_height;
         let card_center = pivot + Vec2::new(angle.sin(), -angle.cos()) * arc_radius;
         let (sin, cos) = angle.sin_cos();
         let map = move |p: Pos2| {
@@ -1024,7 +1029,7 @@ fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, po
         // Soft drop shadow under each card.
         let shadow_map = |p: Pos2| map(p) + Vec2::new(0.0, 10.0 + 8.0 * lift);
         let shadow_color = Color32::from_black_alpha((60.0 * card_tint.a() as f32 / 255.0) as u8);
-        painter.add(Shape::mesh(warped_rounded_rect(local.expand(4.0), STAGE_RADIUS + 4.0, Fill::Solid(shadow_color), &shadow_map, 4)));
+        stage_painter.add(Shape::mesh(warped_rounded_rect(local.expand(4.0), STAGE_RADIUS + 4.0, Fill::Solid(shadow_color), &shadow_map, 4)));
 
         let spec = CardSpec {
             item,
@@ -1036,14 +1041,14 @@ fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, po
             badge: (position < 9).then_some(position + 1),
             age: age_label(item.last_active(), ctx.now),
         };
-        draw_warped_card(ui, &painter, ctx, &spec, &map);
+        draw_warped_card(ui, &stage_painter, ctx, &spec, &map);
 
         let selected = layout.selected_item == Some(position);
         if selected && d.abs() < 0.6 {
-            painter.add(warped_outline(local, STAGE_RADIUS, &map, Stroke::new(2.5, palette.accent)));
+            stage_painter.add(warped_outline(local, STAGE_RADIUS, &map, Stroke::new(2.5, palette.accent)));
         } else if selected_app.is_some_and(|app| !app.is_empty() && app == item.get_app_id()) {
             let stroke = Stroke::new(1.5, palette.accent.gamma_multiply(0.55 * card_tint.a() as f32 / 255.0));
-            painter.add(warped_outline(local, STAGE_RADIUS, &map, stroke));
+            stage_painter.add(warped_outline(local, STAGE_RADIUS, &map, stroke));
         }
         let corners = [map(local.left_top()), map(local.right_top()), map(local.right_bottom()), map(local.left_bottom())];
         stage_target(ui, ctx, pointer, corners, position, item);

@@ -58,12 +58,23 @@ pub struct Daemon {
 
     config_handle: ConfigHandle,
 
+    /// When a held switcher becomes visible; `None` when nothing is held.
+    reveal_deadline: Option<Instant>,
+
     /// The gear was clicked and the daemon is waiting for a focus token.
     settings_request: SettingsRequest,
 }
 
 /// App id the settings window runs under; the focus token names it.
 const SETTINGS_APP_ID: &str = "io.github.prestonbrown.FaroSettings";
+
+/// When a freshly requested switcher should appear. A switcher kept open by
+/// held modifiers waits `show_delay_ms`, so a quick tap never shows it;
+/// without modifiers (`--stay-open`) or with no delay it appears at once
+/// (`None`).
+fn reveal_at(now: Instant, has_required_modifiers: bool, show_delay_ms: u32) -> Option<Instant> {
+    (has_required_modifiers && show_delay_ms > 0).then(|| now + Duration::from_millis(u64::from(show_delay_ms)))
+}
 
 /// How long to wait for the compositor's focus token before opening the
 /// settings window without one.
@@ -148,6 +159,7 @@ impl Daemon {
             required_modifiers: Self::DEFAULT_REQ_MODIFIER.to_vec(),
             config_handle,
             settings_request: SettingsRequest::default(),
+            reveal_deadline: None,
         };
 
         Daemon::run_loop(&mut daemon).await
@@ -172,7 +184,18 @@ impl Daemon {
             // A prepared read blocks every other reader of the connection, including
             // the GPU driver's swapchain, so every arm but the read releases it first.
             let token_deadline = self.settings_request.deadline;
+            let reveal_deadline = self.reveal_deadline;
             tokio::select! {
+                _ = async {
+                    match reveal_deadline {
+                        Some(deadline) => tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    drop(async_fd);
+                    drop(read_guard);
+                    self.reveal()?;
+                },
                 _ = async {
                     match token_deadline {
                         Some(deadline) => tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await,
@@ -334,8 +357,12 @@ impl Daemon {
                                     }
                                     self.request_repaint()?;
                                 }
+                                self.reveal()?;
                             } else {
                                 self.gui.set_style_override(style);
+                                let delay = self.config_handle.get_config().window.show_delay;
+                                let deadline = reveal_at(Instant::now(), !self.required_modifiers.is_empty(), delay);
+                                self.reveal_deadline = deadline;
                                 self.update_visibility(true)?;
                             }
                         }
@@ -410,6 +437,28 @@ impl Daemon {
         }
     }
 
+    /// Makes a held switcher visible: starts its fade and turns on blur.
+    fn reveal(&mut self) -> anyhow::Result<()> {
+        self.reveal_deadline = None;
+        if !self.visible || !self.gui.is_held() {
+            return Ok(());
+        }
+        self.gui.reveal();
+        self.wayland_client.set_blur(
+            &self.wayland_client_q.handle(),
+            self.width,
+            self.height,
+            self.blur_radius(),
+        )?;
+        self.request_repaint()
+    }
+
+    /// The blur region's corner radius, or `None` while blur is off or the
+    /// switcher is held (a blur region would show through a transparent frame).
+    fn blur_radius(&self) -> Option<f32> {
+        (self.gui.blur() && !self.gui.is_held()).then(|| self.gui.corner_radius())
+    }
+
     fn get_active_window_id(&self) -> Option<u32> {
         self.gui.get_first_item_id()
     }
@@ -463,7 +512,7 @@ impl Daemon {
             width,
             height,
             self.top,
-            self.gui.blur().then(|| self.gui.corner_radius()),
+            self.blur_radius(),
         )?;
         self.request_repaint()
     }
@@ -497,6 +546,9 @@ impl Daemon {
 
     fn update_visibility(&mut self, visible: bool) -> anyhow::Result<()> {
         self.visible = visible;
+        if !visible {
+            self.reveal_deadline = None;
+        }
 
         if visible {
             // already visible
@@ -505,6 +557,9 @@ impl Daemon {
             }
             tracing::trace!("VISIBILITY CALLED");
             self.gui.reset_selected_item();
+            if self.reveal_deadline.is_some() {
+                self.gui.hold();
+            }
 
             if self.config_handle.requires_monitor_width()
                 && let Some(monitor_width) = self.wayland_client.get_monitor_width()
@@ -523,7 +578,7 @@ impl Daemon {
                 self.width,
                 self.height,
                 None,
-                self.gui.blur().then(|| self.gui.corner_radius()),
+                self.blur_radius(),
             )?;
 
             let qh = self.wayland_client_q.handle();
@@ -573,6 +628,14 @@ impl Daemon {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_switcher_waits_for_the_show_delay_only_while_modifiers_are_held() {
+        let now = Instant::now();
+        assert_eq!(reveal_at(now, true, 150), Some(now + Duration::from_millis(150)));
+        assert_eq!(reveal_at(now, false, 150), None, "--stay-open shows at once");
+        assert_eq!(reveal_at(now, true, 0), None, "a zero delay shows at once");
+    }
 
     #[test]
     fn a_token_is_used_only_while_a_settings_request_waits_for_it() {

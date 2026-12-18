@@ -26,6 +26,7 @@ pub enum NumField {
     BorderWidth,
     IconSize,
     ThumbnailHeight,
+    ShowDelay,
 }
 
 impl NumField {
@@ -53,6 +54,7 @@ impl NumField {
             NumField::BorderWidth => "Border width",
             NumField::IconSize => "Icon size",
             NumField::ThumbnailHeight => "Thumbnail height",
+            NumField::ShowDelay => "Show delay",
         }
     }
 
@@ -70,6 +72,7 @@ impl NumField {
             NumField::BorderWidth => (0, 12),
             NumField::IconSize => (8, 128),
             NumField::ThumbnailHeight => (40, 600),
+            NumField::ShowDelay => (0, 1000),
         }
     }
 
@@ -80,6 +83,7 @@ impl NumField {
                 WidthUnit::Pixels => 50,
             },
             NumField::ThumbnailHeight => 10,
+            NumField::ShowDelay => 25,
             _ => 1,
         }
     }
@@ -97,6 +101,7 @@ impl NumField {
             NumField::BorderWidth => i64::from(config.item.border_width),
             NumField::IconSize => i64::from(config.item.icon_size),
             NumField::ThumbnailHeight => i64::from(config.item.thumbnail_height),
+            NumField::ShowDelay => i64::from(config.window.show_delay),
         };
         value.clamp(0, i64::from(i32::MAX)) as i32
     }
@@ -118,6 +123,7 @@ impl NumField {
             NumField::BorderWidth => config.item.border_width = value as u32,
             NumField::IconSize => config.item.icon_size = value as u32,
             NumField::ThumbnailHeight => config.item.thumbnail_height = value as u32,
+            NumField::ShowDelay => config.window.show_delay = value as u32,
         }
     }
 
@@ -137,6 +143,7 @@ impl NumField {
             NumField::BorderWidth => (&["item", "border_width"], i64::from(config.item.border_width).into()),
             NumField::IconSize => (&["item", "icon_size"], i64::from(config.item.icon_size).into()),
             NumField::ThumbnailHeight => (&["item", "thumbnail_height"], i64::from(config.item.thumbnail_height).into()),
+            NumField::ShowDelay => (&["window", "show_delay"], i64::from(config.window.show_delay).into()),
         }
     }
 }
@@ -661,6 +668,7 @@ mod tests {
             (NumField::BorderWidth, 5, "item.border_width"),
             (NumField::IconSize, 37, "item.icon_size"),
             (NumField::ThumbnailHeight, 210, "item.thumbnail_height"),
+            (NumField::ShowDelay, 275, "window.show_delay"),
         ];
         let file = TempFile::new("numbers", None);
         let mut store = file.store();
@@ -677,7 +685,7 @@ mod tests {
         }
         let table: toml::Table = file.text().parse().unwrap();
         assert_eq!(table["window"]["gap"].as_array().unwrap().len(), 2);
-        assert_eq!(table["window"].as_table().unwrap().len(), 4);
+        assert_eq!(table["window"].as_table().unwrap().len(), 5);
         assert_eq!(table["item"].as_table().unwrap().len(), 5);
     }
 

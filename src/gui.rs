@@ -162,6 +162,18 @@ impl Gui {
         );
     }
 
+    pub fn hold(&mut self) {
+        self.state.hold();
+    }
+
+    pub fn reveal(&mut self) {
+        self.state.reveal();
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.state.is_held()
+    }
+
     pub fn reset_selected_item(&mut self) {
         self.state.reset_selected_item();
     }

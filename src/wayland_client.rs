@@ -389,14 +389,12 @@ impl WaylandClient {
         }
     }
 
-    /// Changes the open switcher's size, position and blur region; the
-    /// compositor answers with a configure that re-creates the render surface.
-    pub fn resize_surface(
+    /// Replaces the open surface's blur region; `None` leaves it unblurred.
+    pub fn set_blur(
         &mut self,
         queue_handle: &QueueHandle<Self>,
         width: u32,
         height: u32,
-        top: Option<u32>,
         blur_corner_radius: Option<f32>,
     ) -> anyhow::Result<()> {
         let Some(surfaces) = self.surfaces.as_mut() else {
@@ -407,8 +405,27 @@ impl WaylandClient {
         }
         let wl_surface = surfaces.wl_surface.clone();
         let blur = self.make_blur(queue_handle, &wl_surface, width, height, blur_corner_radius)?;
+        if let Some(surfaces) = self.surfaces.as_mut() {
+            surfaces.blur = blur;
+        }
+        Ok(())
+    }
+
+    /// Changes the open switcher's size, position and blur region; the
+    /// compositor answers with a configure that re-creates the render surface.
+    pub fn resize_surface(
+        &mut self,
+        queue_handle: &QueueHandle<Self>,
+        width: u32,
+        height: u32,
+        top: Option<u32>,
+        blur_corner_radius: Option<f32>,
+    ) -> anyhow::Result<()> {
+        if self.surfaces.is_none() {
+            return Ok(());
+        }
+        self.set_blur(queue_handle, width, height, blur_corner_radius)?;
         let surfaces = self.surfaces.as_mut().unwrap();
-        surfaces.blur = blur;
         surfaces.layer_surface.set_size(width, height);
         // The configure that answers this sets the logical size, once a
         // buffer of the new size can be drawn.

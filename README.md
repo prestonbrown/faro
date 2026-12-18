@@ -146,6 +146,7 @@ border_radius = 14
 gap = [14, 14]
 max_width = 50              # 1-100 is a percentage of the screen width; above 100 is pixels
 blur = true                 # blur the desktop behind the switcher
+show_delay = 150            # ms before the switcher appears; a quicker Alt+Tab switches without showing it
 
 [item]
 padding = 8

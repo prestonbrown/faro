@@ -345,6 +345,20 @@ impl App {
                 "Blur behind switcher",
                 widget::toggler(config.window.blur).on_toggle(Message::Blur),
             ))
+            .add(
+                settings::item_row(vec![
+                    widget::column::with_children(vec![
+                        widget::text::body("Show delay (ms)").into(),
+                        widget::text::caption("A quicker Alt+Tab switches without showing Faro")
+                            .into(),
+                    ])
+                    .width(Length::Fill)
+                    .into(),
+                    self.number(NumField::ShowDelay),
+                ])
+                .spacing(12)
+                .align_y(Alignment::Center),
+            )
             .into()
     }
 

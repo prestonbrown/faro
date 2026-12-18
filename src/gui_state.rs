@@ -550,6 +550,8 @@ pub struct GuiState {
     /// Carousel only: the selection's speed, in entries per second.
     selection_velocity: f32,
     open_progress: f32,
+    /// The switcher is open but not yet shown: the opening fade waits for `reveal`.
+    held: bool,
     last_tick: Option<Instant>,
     layout_params: LayoutParams,
     layout_computed: LayoutComputed,
@@ -843,6 +845,7 @@ impl GuiState {
         self.list_scroll = 0;
         self.hovered_item = None;
         self.open_progress = 0.0;
+        self.held = false;
         self.last_tick = None;
         self.needs_repaint = true;
     }
@@ -1006,6 +1009,29 @@ impl GuiState {
         }
     }
 
+    /// Keeps the open switcher fully transparent and its opening fade idle
+    /// until `reveal`. Selection changes still apply.
+    pub fn hold(&mut self) {
+        self.held = true;
+        self.open_progress = 0.0;
+        self.last_tick = None;
+        self.needs_repaint = true;
+    }
+
+    /// Ends a `hold`: the opening fade starts from transparent now.
+    pub fn reveal(&mut self) {
+        if self.held {
+            self.held = false;
+            self.open_progress = 0.0;
+            self.last_tick = None;
+            self.needs_repaint = true;
+        }
+    }
+
+    pub fn is_held(&self) -> bool {
+        self.held
+    }
+
     /// Advances animations to `now`. Returns whether any is still running.
     pub fn tick(&mut self, now: Instant) -> bool {
         let dt = self
@@ -1013,7 +1039,9 @@ impl GuiState {
             .map_or(0.0, |last| now.duration_since(last).as_secs_f32().min(0.25));
         self.last_tick = Some(now);
 
-        self.open_progress = (self.open_progress + dt / OPEN_DURATION).min(1.0);
+        if !self.held {
+            self.open_progress = (self.open_progress + dt / OPEN_DURATION).min(1.0);
+        }
         let target = self.selected_item as f32;
         if self.style() == Style::Carousel {
             (self.selection_position, self.selection_velocity) = spring(self.selection_position, self.selection_velocity, target, dt);
@@ -1034,7 +1062,7 @@ impl GuiState {
     }
 
     pub fn is_animating(&self) -> bool {
-        self.open_progress < 1.0 || self.selection_position != self.selected_item as f32 || self.selection_velocity != 0.0
+        (self.open_progress < 1.0 && !self.held) || self.selection_position != self.selected_item as f32 || self.selection_velocity != 0.0
     }
 
     pub fn set_hovered_item(&mut self, index: Option<usize>) {
@@ -1623,6 +1651,60 @@ mod tests {
         let mut state = state_with(&[("a", "x"), ("b", "y"), ("c", "z")]);
         state.reset_selected_item();
         assert_eq!(state.get_selected_item_id(), Some(1));
+    }
+
+    fn run_ticks(state: &mut GuiState, start: Instant, from_ms: u64, to_ms: u64) -> bool {
+        let mut animating = false;
+        for ms in (from_ms..=to_ms).step_by(16) {
+            animating = state.tick(start + Duration::from_millis(ms));
+        }
+        animating
+    }
+
+    #[test]
+    fn a_held_switcher_stays_transparent_and_idle() {
+        let mut state = state_with(&[("a", "x"), ("b", "y"), ("c", "z")]);
+        state.reset_selected_item();
+        state.hold();
+        let start = Instant::now();
+        let animating = run_ticks(&mut state, start, 0, 1000);
+        assert_eq!(state.open_progress, 0.0);
+        assert!(!animating, "no busy frames while held");
+        assert!(!state.is_animating());
+    }
+
+    #[test]
+    fn selection_still_moves_while_held() {
+        let mut state = state_with(&[("a", "x"), ("b", "y"), ("c", "z")]);
+        state.reset_selected_item();
+        state.hold();
+        state.select_next_item();
+        assert_eq!(state.get_selected_item_id(), Some(2));
+        let start = Instant::now();
+        assert!(state.tick(start) || state.tick(start + Duration::from_millis(16)), "selection animates");
+        run_ticks(&mut state, start, 32, 2000);
+        assert_eq!(state.selection_position, state.selected_item as f32);
+        assert_eq!(state.open_progress, 0.0);
+    }
+
+    #[test]
+    fn revealing_fades_in_from_transparent_and_completes() {
+        let mut state = state_with(&[("a", "x"), ("b", "y")]);
+        state.reset_selected_item();
+        state.hold();
+        let start = Instant::now();
+        run_ticks(&mut state, start, 0, 1000);
+        state.reveal();
+        assert_eq!(state.open_progress, 0.0);
+        assert!(state.is_animating());
+        // The long idle before the reveal does not count toward the fade.
+        let reveal = start + Duration::from_millis(1000);
+        state.tick(reveal);
+        state.tick(reveal + Duration::from_millis(16));
+        assert!(state.open_progress > 0.0 && state.open_progress < 1.0, "{}", state.open_progress);
+        let animating = run_ticks(&mut state, reveal, 32, 1500);
+        assert_eq!(state.open_progress, 1.0);
+        assert!(!animating);
     }
 
     #[test]

@@ -23,6 +23,9 @@ pub struct WindowConfig {
     pub max_width: u32,
     /// Blur what is behind the switcher (needs compositor support).
     pub blur: bool,
+    /// Milliseconds an Alt+Tab waits before the switcher appears; a quicker
+    /// tap switches without showing it. 0 shows it at once.
+    pub show_delay: u32,
 }
 
 impl Default for WindowConfig {
@@ -33,6 +36,7 @@ impl Default for WindowConfig {
             gap: [14, 14],
             max_width: 50,
             blur: true,
+            show_delay: 150,
         }
     }
 }
@@ -623,6 +627,18 @@ mod tests {
         assert_eq!(config.window.padding, 12);
         assert_eq!(config.window.max_width, 70);
         assert!(!config.window.blur);
+    }
+
+    #[test]
+    fn show_delay_defaults_to_150_ms_and_is_read_from_the_file() {
+        assert_eq!(Config::default().window.show_delay, 150);
+        let dir = TempDir::new("show-delay");
+        fs::write(dir.file(), "[window]\nshow_delay = 0\n").unwrap();
+        assert_eq!(load_config(&dir.file()).unwrap().window.show_delay, 0);
+        fs::write(dir.file(), "[window]\nshow_delay = 400\n").unwrap();
+        assert_eq!(load_config(&dir.file()).unwrap().window.show_delay, 400);
+        fs::write(dir.file(), "[window]\npadding = 3\n").unwrap();
+        assert_eq!(load_config(&dir.file()).unwrap().window.show_delay, 150);
     }
 
     #[test]

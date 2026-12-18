@@ -54,15 +54,23 @@ const TERMINALS: [(&str, &str); 8] = [
 ];
 
 /// The terminal to run a `Terminal=true` app in, as a program and the
-/// arguments before the app's command: `$TERMINAL` when set, else the first
-/// installed one from `TERMINALS`.
+/// arguments before the app's command: `$TERMINAL` when set (it may carry
+/// its own arguments), else the first installed one from `TERMINALS`. A
+/// terminal listed in `TERMINALS` gets its own flag; any other gets `-e`.
 fn terminal_prefix(terminal_env: Option<&str>, installed: impl Fn(&str) -> bool) -> Option<Vec<String>> {
-    if let Some(terminal) = terminal_env.map(str::trim).filter(|t| !t.is_empty()) {
-        return Some(vec![terminal.to_owned(), "-e".to_owned()]);
+    let flag_for = |program: &str| {
+        let name = Path::new(program).file_name().and_then(|n| n.to_str()).unwrap_or(program);
+        TERMINALS.iter().find(|(known, _)| *known == name).map_or("-e", |(_, flag)| *flag)
+    };
+    let mut words = match terminal_env.map(split_words).filter(|words| !words.is_empty()) {
+        Some(words) => words,
+        None => vec![TERMINALS.iter().find(|(program, _)| installed(program))?.0.to_owned()],
+    };
+    let flag = flag_for(&words[0]);
+    if !flag.is_empty() {
+        words.push(flag.to_owned());
     }
-    TERMINALS.iter().find(|(program, _)| installed(program)).map(|(program, flag)| {
-        std::iter::once(*program).chain((!flag.is_empty()).then_some(*flag)).map(str::to_owned).collect()
-    })
+    Some(words)
 }
 
 fn on_path(program: &str) -> bool {
@@ -372,6 +380,14 @@ mod tests {
     fn terminal_apps_run_in_terminal_env_or_the_first_installed_terminal() {
         let none = |_: &str| false;
         assert_eq!(terminal_prefix(Some("wezterm"), none), Some(vec!["wezterm".into(), "-e".into()]));
+        assert_eq!(
+            terminal_prefix(Some("kitty --single-instance"), none),
+            Some(vec!["kitty".into(), "--single-instance".into()])
+        );
+        assert_eq!(
+            terminal_prefix(Some("/usr/bin/gnome-terminal"), none),
+            Some(vec!["/usr/bin/gnome-terminal".into(), "--".into()])
+        );
         assert_eq!(terminal_prefix(Some("  "), |p| p == "xterm"), Some(vec!["xterm".into(), "-e".into()]));
         let installed = |p: &str| matches!(p, "kitty" | "xterm" | "gnome-terminal");
         assert_eq!(terminal_prefix(None, installed), Some(vec!["kitty".into()]));

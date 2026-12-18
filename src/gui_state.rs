@@ -85,23 +85,29 @@ pub struct Match {
     pub word_start: bool,
 }
 
-/// Finds `query` in `text`, ignoring case: the first match that begins a
-/// word, else the first match anywhere. `None` for an empty query.
+/// Finds `query` in `text`, ignoring case the way `str::to_lowercase` does:
+/// the first match that begins a word, else the first match anywhere. `None`
+/// for an empty query.
 pub fn find_match(text: &str, query: &str) -> Option<Match> {
-    let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
-    let query: Vec<char> = query.chars().map(lower).collect();
+    let query: Vec<char> = query.to_lowercase().chars().collect();
     if query.is_empty() {
         return None;
     }
-    let chars: Vec<(usize, char)> = text.char_indices().map(|(i, c)| (i, lower(c))).collect();
+    // Each lowercase char with the byte range of the original char it came
+    // from; one original char can lowercase to several.
+    let chars: Vec<(char, usize, usize)> = text
+        .char_indices()
+        .flat_map(|(i, c)| c.to_lowercase().map(move |l| (l, i, i + c.len_utf8())))
+        .collect();
     let mut first = None;
-    for start in 0..chars.len().saturating_sub(query.len() - 1) {
-        if !chars[start..start + query.len()].iter().map(|&(_, c)| c).eq(query.iter().copied()) {
+    for start in 0..(chars.len() + 1).saturating_sub(query.len()) {
+        let window = &chars[start..start + query.len()];
+        if !window.iter().map(|&(c, _, _)| c).eq(query.iter().copied()) {
             continue;
         }
-        let end = chars.get(start + query.len()).map_or(text.len(), |&(i, _)| i);
-        let word_start = start == 0 || !chars[start - 1].1.is_alphanumeric();
-        let found = Match { range: chars[start].0..end, word_start };
+        let range = window[0].1..window[query.len() - 1].2;
+        let word_start = start == 0 || !chars[start - 1].0.is_alphanumeric();
+        let found = Match { range, word_start };
         if word_start {
             return Some(found);
         }
@@ -347,6 +353,19 @@ pub mod metrics {
     /// ratio of a typical window.
     pub const CARD_PAD: f32 = 10.0;
     pub const TYPICAL_ASPECT: f32 = 1.6;
+    /// Thumbnail aspect ratios are clamped to this range on stage cards.
+    pub const MIN_ASPECT: f32 = 0.75;
+    pub const MAX_ASPECT: f32 = 1.9;
+    /// Carousel: distance from the eye to the stage, for perspective.
+    pub const CAROUSEL_FOCAL: f32 = 1650.0;
+    /// Carousel: how far back the first neighbor and each card after it sit,
+    /// in card widths.
+    pub const CAROUSEL_DEPTH_NEAR: f32 = 0.35;
+    pub const CAROUSEL_DEPTH_BEYOND: f32 = 0.1;
+    /// Fan: how far the raised card rises, as a share of the stage height.
+    pub const FAN_LIFT: f32 = 0.06;
+    /// Fan: the scale of a card that is not raised.
+    pub const FAN_LOWERED_SCALE: f32 = 0.92;
     /// Carousel: thumbnail height as a share of the stage height; how far the
     /// first neighbor and each card after it sit from the center, in card
     /// widths; how far a neighbor turns away; how many cards show each side.
@@ -1370,26 +1389,93 @@ impl GuiState {
     }
 }
 
-/// How far the carousel's or fan's cards reach to one side of the selected
-/// card's center when `beside` cards (fractional while the selection slides)
-/// sit on that side.
+/// Where a carousel card sits, `d` cards from the selection (negative to the
+/// left), once the opening animation has spread the cards by `spread`.
+pub struct CarouselCard {
+    /// Offset of the card's center from the selected card's, before perspective.
+    pub x: f32,
+    /// Depth behind the stage plane.
+    pub z: f32,
+    /// Turn about the vertical axis, in radians.
+    pub angle: f32,
+}
+
+pub fn carousel_card(d: f32, spread: f32) -> CarouselCard {
+    use metrics::*;
+    let w = STAGE_HEIGHT * CAROUSEL_THUMB * TYPICAL_ASPECT + CARD_PAD * 2.0;
+    let near = d.abs().min(1.0);
+    let beyond = (d.abs() - 1.0).max(0.0);
+    let side = d.signum();
+    CarouselCard {
+        x: side * (near * CAROUSEL_NEAR + beyond * CAROUSEL_BEYOND) * w * spread,
+        z: (near * CAROUSEL_DEPTH_NEAR + beyond * CAROUSEL_DEPTH_BEYOND) * w,
+        angle: -side * near * CAROUSEL_TURN_DEGREES.to_radians(),
+    }
+}
+
+impl CarouselCard {
+    /// Screen offset from the selected card's center of the point `u` along
+    /// the card's width from its center, and the perspective scale there.
+    pub fn project(&self, u: f32) -> (f32, f32) {
+        let world_x = self.x + u * self.angle.cos();
+        let world_z = self.z + u * self.angle.sin();
+        let scale = metrics::CAROUSEL_FOCAL / (metrics::CAROUSEL_FOCAL + world_z);
+        (world_x * scale, scale)
+    }
+}
+
+/// Where a fan card sits, `d` cards from the selection.
+pub struct FanCard {
+    /// Rotation about the pivot below the stage, in radians.
+    pub angle: f32,
+    /// 1 for the raised selected card, 0 for the rest.
+    pub lift: f32,
+    pub scale: f32,
+    /// Distance from the pivot to the card's center.
+    pub arc_radius: f32,
+}
+
+pub fn fan_card(d: f32, spread: f32) -> FanCard {
+    use metrics::*;
+    let lift = 1.0 - d.abs().min(1.0);
+    FanCard {
+        angle: d * FAN_STEP_DEGREES.to_radians() * spread,
+        lift,
+        scale: FAN_LOWERED_SCALE + (FAN_RAISED_SCALE - FAN_LOWERED_SCALE) * lift,
+        arc_radius: STAGE_HEIGHT * (FAN_RADIUS + FAN_LIFT * lift),
+    }
+}
+
+/// How far right of the selected card's center the carousel's or fan's
+/// cards reach when `beside` cards (fractional while the selection slides)
+/// sit to its right. Mirrored, the same holds for the left. Cards are taken
+/// at the widest window shape.
 pub fn stage_extent(style: Style, beside: f32) -> f32 {
     use metrics::*;
     let h = STAGE_HEIGHT;
-    if style == Style::Fan {
-        let card = h * FAN_THUMB * TYPICAL_ASPECT + CARD_PAD * 2.0;
-        let angle = (beside.clamp(0.0, FAN_SIDE_CARDS as f32) * FAN_STEP_DEGREES).to_radians();
-        h * FAN_RADIUS * angle.sin() + card * FAN_RAISED_SCALE / 2.0
+    let (side_cards, thumb, header) = if style == Style::Fan {
+        (FAN_SIDE_CARDS, FAN_THUMB, FAN_HEADER)
     } else {
-        let card = h * CAROUSEL_THUMB * TYPICAL_ASPECT + CARD_PAD * 2.0;
-        let beside = beside.clamp(0.0, CAROUSEL_SIDE_CARDS as f32);
-        let near = beside.min(1.0);
-        let beyond = (beside - 1.0).max(0.0);
-        // The outermost card is turned away, so only part of its width shows.
-        let turned_half = card / 2.0 * CAROUSEL_TURN_DEGREES.to_radians().cos();
-        let edge = card / 2.0 + (turned_half - card / 2.0) * near;
-        (near * CAROUSEL_NEAR + beyond * CAROUSEL_BEYOND) * card + edge
-    }
+        (CAROUSEL_SIDE_CARDS, CAROUSEL_THUMB, CAROUSEL_HEADER)
+    };
+    let reach = side_cards as f32 + 1.0;
+    let half_w = (h * thumb * MAX_ASPECT + CARD_PAD * 2.0) / 2.0;
+    let half_h = (header + h * thumb + CARD_PAD) / 2.0;
+    let right_edge = |d: f32| -> f32 {
+        if style == Style::Fan {
+            let card = fan_card(d, 1.0);
+            let (sin, cos) = card.angle.sin_cos();
+            card.arc_radius * sin + (half_w * cos + half_h * sin.abs()) * card.scale
+        } else {
+            let card = carousel_card(d, 1.0);
+            card.project(half_w).0.max(card.project(-half_w).0)
+        }
+    };
+    (0..)
+        .map(|i| beside.min(reach - 0.01) - i as f32)
+        .take_while(|&d| d > -reach)
+        .map(right_edge)
+        .fold(0.0, f32::max)
 }
 
 /// How far right of the stage's center the selected card sits so that the
@@ -1625,6 +1711,9 @@ mod tests {
         let found = find_match("Ünïcode Ärger", "är").unwrap();
         assert_eq!(&"Ünïcode Ärger"[found.range], "Är");
         assert_eq!(find_match("abc", "abcd"), None);
+        // "İ" lowercases to two chars; a query typed with it still finds it.
+        let found = find_match("İzmir notes", &"İzmir".to_lowercase()).unwrap();
+        assert_eq!(&"İzmir notes"[found.range], "İzmir");
         assert_eq!(find_match("abc", ""), None);
     }
 

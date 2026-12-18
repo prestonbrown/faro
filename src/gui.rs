@@ -3,7 +3,7 @@ use std::{fmt::Debug, time::Instant};
 use crate::{
     config_worker::Config,
     draw::{Fill, warped_outline, warped_rounded_rect},
-    gui_state::{Activation, ClosedWindow, find_match, same_app, stage_focus_offset, Entry, GuiState, Item, LayoutResult, PinnedApp, Section, metrics},
+    gui_state::{Activation, ClosedWindow, FanCard, carousel_card, fan_card, find_match, same_app, stage_focus_offset, Entry, GuiState, Item, LayoutResult, PinnedApp, Section, metrics},
     icon_helper::{IconHelper, IconWorker},
     image_resizer::ImageResizer,
     ipc::Style,
@@ -1003,7 +1003,7 @@ struct CardSpec<'a> {
 const STAGE_RADIUS: f32 = 12.0;
 
 fn stage_card_size(item: &Item, thumb_height: f32, header: f32, pad: f32) -> Vec2 {
-    let thumb_width = thumb_height * item.aspect().clamp(0.75, 1.9);
+    let thumb_width = thumb_height * item.aspect().clamp(metrics::MIN_ASPECT, metrics::MAX_ASPECT);
     Vec2::new(thumb_width + pad * 2.0, header + thumb_height + pad)
 }
 
@@ -1105,8 +1105,6 @@ fn draw_carousel(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCt
     let header = metrics::CAROUSEL_HEADER;
     let pad = metrics::CARD_PAD;
     let thumb_height = stage.height() * metrics::CAROUSEL_THUMB;
-    let typical_width = thumb_height * metrics::TYPICAL_ASPECT + pad * 2.0;
-    let focal = stage.width() * 1.1;
     let spread = ease_out_cubic(layout.open_progress);
     let offset = stage_focus_offset(Style::Carousel, layout.entries.len(), layout.selection_position) * spread;
     let center = pos2(stage.center().x + offset, stage.min.y + stage.height() * 0.43);
@@ -1121,21 +1119,14 @@ fn draw_carousel(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCt
     for position in order {
         let Some(item) = layout.window(position) else { continue };
         let d = distance(position);
-        let near = d.abs().min(1.0);
-        let beyond = (d.abs() - 1.0).max(0.0);
-        let side = d.signum();
         // Neighbors tuck in beside the center card; further ones stack behind them.
-        let x = side * (near * metrics::CAROUSEL_NEAR + beyond * metrics::CAROUSEL_BEYOND) * typical_width * spread;
-        let z = near * 0.35 * typical_width + beyond * 0.1 * typical_width;
-        let angle = -side * near * metrics::CAROUSEL_TURN_DEGREES.to_radians();
+        let card = carousel_card(d, spread);
         let size = stage_card_size(item, thumb_height, header, pad);
         let project = |p: Pos2, mirror: bool| {
             let u = p.x - size.x / 2.0;
             let v = if mirror { size.y + (size.y - p.y) } else { p.y } - size.y / 2.0;
-            let world_x = x + u * angle.cos();
-            let world_z = z + u * angle.sin();
-            let scale = focal / (focal + world_z);
-            center + Vec2::new(world_x, v) * scale
+            let (x, scale) = card.project(u);
+            center + Vec2::new(x, v * scale)
         };
         let map = |p: Pos2| project(p, false);
         let flat = d.abs() < 0.04;
@@ -1188,14 +1179,13 @@ fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, po
     let pad = metrics::CARD_PAD;
     let thumb_height = stage.height() * metrics::FAN_THUMB;
     let radius = stage.height() * metrics::FAN_RADIUS;
-    let lift_height = stage.height() * 0.06;
+    let lift_height = stage.height() * metrics::FAN_LIFT;
     let card_height = header + thumb_height + pad;
     // The raised card's top sits just under the stage's top edge.
     let selected_center_y = stage.min.y + 24.0 + card_height * metrics::FAN_RAISED_SCALE / 2.0;
     let spread = ease_out_cubic(layout.open_progress);
     let offset = stage_focus_offset(Style::Fan, layout.entries.len(), layout.selection_position) * spread;
     let pivot = pos2(stage.center().x + offset, selected_center_y + radius + lift_height);
-    let step = metrics::FAN_STEP_DEGREES.to_radians();
     let stage_painter = painter.with_clip_rect(stage.expand(4.0));
     let selected_app = layout
         .selected_item
@@ -1210,11 +1200,8 @@ fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, po
     for position in order {
         let Some(item) = layout.window(position) else { continue };
         let d = distance(position);
-        let lift = 1.0 - d.abs().min(1.0);
-        let angle = d * step * spread;
-        let scale = 0.92 + (metrics::FAN_RAISED_SCALE - 0.92) * lift;
+        let FanCard { angle, lift, scale, arc_radius } = fan_card(d, spread);
         let size = stage_card_size(item, thumb_height, header, pad);
-        let arc_radius = radius + lift * lift_height;
         let card_center = pivot + Vec2::new(angle.sin(), -angle.cos()) * arc_radius;
         let (sin, cos) = angle.sin_cos();
         let map = move |p: Pos2| {

@@ -11,6 +11,12 @@ pub struct ImageResizer<T: Send + 'static> {
     receiver: UnboundedReceiver<(T, Image<'static>)>,
 }
 
+impl<T: Send + 'static> Default for ImageResizer<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<T: Send + 'static> ImageResizer<T> {
     pub fn new() -> Self {
         let (sender, receiver) = mpsc::unbounded_channel();
@@ -42,13 +48,13 @@ impl<T: Send + 'static> ImageResizer<T> {
     }
 
     pub fn resize_rgb_pixels(&mut self, key: T, source: (Vec<u8>, u32), destination: (u32, u32)) {
-        let (mut pixels, width) = source;
+        let (pixels, width) = source;
         let height = pixels.len() as u32 / width / 3;
 
         let (dst_width, dst_height) = destination;
         let sender = self.sender.clone();
         tokio::spawn(async move {
-            let src_image = match ImageRef::new(width, height, &mut pixels, PixelType::U8x3) {
+            let src_image = match ImageRef::new(width, height, &pixels, PixelType::U8x3) {
                 Ok(image_ref) => image_ref,
                 Err(err) => {
                     tracing::warn!("Failed to read pixels as image: {}", err);

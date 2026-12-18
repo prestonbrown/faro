@@ -63,23 +63,18 @@ impl Default for ItemConfig {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Serialize, Deserialize, Clone, Copy, PartialEq)]
 pub enum RenderBackend {
+    #[default]
     Default,
     Vulkan,
     Gl,
     Software,
 }
 
-impl Default for RenderBackend {
-    fn default() -> Self {
-        RenderBackend::Default
-    }
-}
-
-impl Into<Backends> for RenderBackend {
-    fn into(self) -> Backends {
-        match self {
+impl From<RenderBackend> for Backends {
+    fn from(val: RenderBackend) -> Self {
+        match val {
             RenderBackend::Gl => Backends::GL,
             RenderBackend::Vulkan => Backends::VULKAN,
             _ => Backends::default(),
@@ -245,6 +240,12 @@ fn edit_config(
 /// The config file's path for the current user (`$XDG_CONFIG_HOME/faro/faro.toml`).
 pub fn config_file_path() -> Option<PathBuf> {
     crate::setup::config_home().map(|dir| dir.join("faro").join(CONFIG_FILE_NAME))
+}
+
+impl Default for ConfigHandle {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl ConfigHandle {

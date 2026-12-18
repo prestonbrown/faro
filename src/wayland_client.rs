@@ -266,10 +266,10 @@ impl WaylandClient {
     }
 
     fn set_cursor(&mut self) {
-        if let Some(ref mut pointer) = self.themed_pointer {
-            if pointer.set_cursor(&self.connection, self.requested_cursor).is_ok() {
-                self.current_cursor = self.requested_cursor.into();
-            }
+        if let Some(ref mut pointer) = self.themed_pointer
+            && pointer.set_cursor(&self.connection, self.requested_cursor).is_ok()
+        {
+            self.current_cursor = self.requested_cursor.into();
         }
     }
 

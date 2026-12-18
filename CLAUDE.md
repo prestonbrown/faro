@@ -29,9 +29,9 @@ and the config keys. Keep it in step when behavior changes.
 
 ## Build, test, run
 
-- `cargo test --locked --workspace` is the gate CI runs. `cargo fmt` and clippy aren't
-  gated, and the tree isn't clean under either one, so don't reformat files you aren't
-  otherwise changing.
+- CI gates, in order: `cargo fmt --all -- --check` (width 120, `rustfmt.toml`),
+  `cargo clippy --locked --workspace --all-targets -- -D warnings`, and
+  `cargo test --locked --workspace`.
 - Running a dev build means replacing the live daemon on this desktop. Stop the running
   `faro daemon` first, then `cargo run -- daemon`. Restart the installed one when done.
   The user's session depends on Alt+Tab working.

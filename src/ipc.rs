@@ -148,7 +148,7 @@ impl FaroIpc {
         let socket_path = Self::get_socket_path()?;
         tracing::info!("path {:?}", socket_path);
 
-        if let Ok(_) = Self::send_socket_command(&socket_path, IpcCommand::Ping).await {
+        if Self::send_socket_command(&socket_path, IpcCommand::Ping).await.is_ok() {
             bail!("Another instance is already running.");
         }
 

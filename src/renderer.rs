@@ -366,6 +366,12 @@ pub struct SoftwareRenderer {
     sw_render: EguiSoftwareRender,
 }
 
+impl Default for SoftwareRenderer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl SoftwareRenderer {
     pub fn new() -> Self {
         let sw_render = EguiSoftwareRender::new(ColorFieldOrder::Bgra);

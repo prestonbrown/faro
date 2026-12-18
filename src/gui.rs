@@ -824,6 +824,7 @@ fn draw_style_glyph(painter: &Painter, style: Style, r: Rect, color: Color32) {
 }
 
 /// A grid card: header (badge, icon, title, close button) over a thumbnail.
+#[allow(clippy::too_many_arguments)]
 fn draw_card(
     ui: &Ui,
     painter: &Painter,
@@ -1476,8 +1477,8 @@ fn draw_carousel(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCt
         stage_target(ui, ctx, layout, pointer, corners, position);
     }
 
-    draw_dock(ui, &painter, layout, ctx, pointer);
-    draw_caption(ui, &painter, layout, ctx, None);
+    draw_dock(ui, painter, layout, ctx, pointer);
+    draw_caption(ui, painter, layout, ctx, None);
 }
 
 /// Fan: windows dealt like a hand of cards along an arc. The selection rises
@@ -1575,7 +1576,7 @@ fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, po
         stage_target(ui, ctx, layout, pointer, corners, position);
     }
 
-    draw_dock(ui, &painter, layout, ctx, pointer);
+    draw_dock(ui, painter, layout, ctx, pointer);
     let secondary = layout
         .selected_item
         .and_then(|position| layout.window(position))
@@ -1590,7 +1591,7 @@ fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, po
             }
             line
         });
-    draw_caption(ui, &painter, layout, ctx, secondary);
+    draw_caption(ui, painter, layout, ctx, secondary);
 }
 
 #[cfg(test)]

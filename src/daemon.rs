@@ -619,7 +619,7 @@ impl Daemon {
             _ => (),
         }
 
-        return Ok(());
+        Ok(())
     }
 }
 

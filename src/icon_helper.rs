@@ -57,6 +57,9 @@ lazy_static! {
         Mutex::new((Instant::now(), Arc::new(IconHelper::load_desktop_entries())));
 }
 
+/// One test of whether a desktop entry belongs to an app id.
+type MatchRule = &'static dyn Fn(&DesktopEntry, &str) -> bool;
+
 impl DesktopEntry {
     pub fn path(&self) -> &Path {
         &self.path
@@ -81,7 +84,7 @@ impl DesktopEntry {
     /// Whether this entry belongs to windows reporting `app_id`: file name,
     /// `StartupWMClass`, last reverse-DNS part of the file name, then the
     /// `Exec` program, in that order of preference.
-    fn rules() -> [&'static dyn Fn(&DesktopEntry, &str) -> bool; 4] {
+    fn rules() -> [MatchRule; 4] {
         fn same(candidate: &str, app_id: &str) -> bool {
             candidate.eq_ignore_ascii_case(app_id)
         }
@@ -268,6 +271,12 @@ impl IconHelper {
 pub struct IconWorker {
     sender: UnboundedSender<(String, DynamicImage)>,
     receiver: UnboundedReceiver<(String, DynamicImage)>,
+}
+
+impl Default for IconWorker {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl IconWorker {

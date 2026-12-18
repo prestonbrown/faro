@@ -28,7 +28,7 @@ impl Palette {
     pub fn load() -> Self {
         let is_dark = cosmic_config_dir()
             .and_then(|dir| fs::read_to_string(dir.join("com.system76.CosmicTheme.Mode/v1/is_dark")).ok())
-            .map_or(true, |s| s.trim() != "false");
+            .is_none_or(|s| s.trim() != "false");
 
         let theme = if is_dark {
             "com.system76.CosmicTheme.Dark"

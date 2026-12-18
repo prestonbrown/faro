@@ -99,8 +99,8 @@ impl Gui {
                     self.icon_worker.get_icon(app_id);
                 }
                 let name = IconHelper::desktop_entry_for_app_id(app_id)
-                    .and_then(|entry| entry.name())
-                    .unwrap_or(app_id);
+                    .and_then(|entry| entry.name().map(str::to_owned))
+                    .unwrap_or_else(|| app_id.clone());
                 PinnedApp::new(app_id, name)
             })
             .collect();

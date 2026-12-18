@@ -122,20 +122,34 @@ fn unescape_value(value: &str) -> String {
 
 /// Splits on unquoted whitespace. Inside double quotes a backslash escapes
 /// `"`, `` ` ``, `$` and `\`; outside quotes it escapes any character.
+/// Single quotes keep everything up to the next single quote as it is: the
+/// spec allows only double quotes, but GLib accepts both and entries use both.
 /// Percent signs are kept as they are, for `expand_field_codes`.
 fn split_words(text: &str) -> Vec<String> {
+    #[derive(PartialEq)]
+    enum Quote {
+        None,
+        Double,
+        Single,
+    }
     let mut words = Vec::new();
     let mut current = String::new();
     let mut started = false;
-    let mut in_quotes = false;
+    let mut quote = Quote::None;
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
-        match (c, in_quotes) {
-            ('"', _) => {
-                in_quotes = !in_quotes;
+        match (&quote, c) {
+            (Quote::Single, '\'') | (Quote::Double, '"') => quote = Quote::None,
+            (Quote::Single, c) => current.push(c),
+            (Quote::None, '\'') => {
+                quote = Quote::Single;
                 started = true;
             }
-            ('\\', true) => match chars.next() {
+            (Quote::None, '"') => {
+                quote = Quote::Double;
+                started = true;
+            }
+            (Quote::Double, '\\') => match chars.next() {
                 Some(e @ ('"' | '`' | '$' | '\\')) => current.push(e),
                 Some(other) => {
                     current.push('\\');
@@ -143,19 +157,19 @@ fn split_words(text: &str) -> Vec<String> {
                 }
                 None => current.push('\\'),
             },
-            ('\\', false) => {
+            (Quote::None, '\\') => {
                 if let Some(e) = chars.next() {
                     current.push(e);
                 }
                 started = true;
             }
-            (c, false) if c.is_whitespace() => {
+            (Quote::None, c) if c.is_whitespace() => {
                 if started {
                     words.push(std::mem::take(&mut current));
                     started = false;
                 }
             }
-            (c, _) => {
+            (_, c) => {
                 current.push(c);
                 started = true;
             }
@@ -271,5 +285,10 @@ mod tests {
                 working_dir: Some(dir),
             }
         );
+    }
+
+    #[test]
+    fn single_quotes_keep_their_contents_as_one_argument() {
+        assert_eq!(words("sh -c 'foo  \"bar\" $x'"), ["sh", "-c", "foo  \"bar\" $x"]);
     }
 }

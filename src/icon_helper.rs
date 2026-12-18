@@ -3,6 +3,8 @@ use std::{
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use anyhow::Context;
@@ -14,6 +16,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 pub struct IconHelper;
 
 /// An installed application's `.desktop` file, as far as Faro reads it.
+#[derive(Clone)]
 pub struct DesktopEntry {
     path: PathBuf,
     stem: String,
@@ -47,7 +50,9 @@ lazy_static! {
         dirs
     };
 
-    static ref DESKTOP_ENTRIES: Vec<DesktopEntry> = IconHelper::load_desktop_entries();
+    /// The installed entries and when they were read.
+    static ref DESKTOP_ENTRIES: Mutex<(Instant, Arc<Vec<DesktopEntry>>)> =
+        Mutex::new((Instant::now(), Arc::new(IconHelper::load_desktop_entries())));
 }
 
 impl DesktopEntry {
@@ -55,7 +60,7 @@ impl DesktopEntry {
         &self.path
     }
 
-    /// The localized-free `Name=` value.
+    /// The unlocalized `Name=` value.
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
     }
@@ -76,6 +81,19 @@ impl DesktopEntry {
     }
 }
 
+/// The entries that can be used, from `found` in data-directory order with
+/// whether each is usable (an application, not `Hidden`). An entry shadows
+/// later ones with the same file name, so a user's `Hidden=true` copy removes
+/// the system entry too.
+fn usable_entries(found: Vec<(DesktopEntry, bool)>) -> Vec<DesktopEntry> {
+    let mut seen = std::collections::HashSet::new();
+    found
+        .into_iter()
+        .filter(|(entry, _)| seen.insert(entry.stem.clone()))
+        .filter_map(|(entry, usable)| usable.then_some(entry))
+        .collect()
+}
+
 /// The first entry matching `app_id` by the best rule that matches any entry.
 fn find_entry<'a>(entries: &'a [DesktopEntry], app_id: &str) -> Option<&'a DesktopEntry> {
     DesktopEntry::rules()
@@ -84,9 +102,23 @@ fn find_entry<'a>(entries: &'a [DesktopEntry], app_id: &str) -> Option<&'a Deskt
 }
 
 impl IconHelper {
+    /// Shortest time between rereads of the installed entries.
+    const RELOAD_AFTER: Duration = Duration::from_secs(30);
+
     /// The desktop entry that launches the app whose windows report `app_id`.
-    pub fn desktop_entry_for_app_id(app_id: &str) -> Option<&'static DesktopEntry> {
-        find_entry(&DESKTOP_ENTRIES, app_id)
+    /// On a miss the installed entries are read again (at most every
+    /// `RELOAD_AFTER`), so apps installed since the daemon started are found.
+    pub fn desktop_entry_for_app_id(app_id: &str) -> Option<DesktopEntry> {
+        let entries = DESKTOP_ENTRIES.lock().unwrap().1.clone();
+        if let Some(entry) = find_entry(&entries, app_id) {
+            return Some(entry.clone());
+        }
+        let mut cache = DESKTOP_ENTRIES.lock().unwrap();
+        if cache.0.elapsed() < Self::RELOAD_AFTER {
+            return None;
+        }
+        *cache = (Instant::now(), Arc::new(Self::load_desktop_entries()));
+        find_entry(&cache.1, app_id).cloned()
     }
 
     /// Themes searched in order; COSMIC's own first, hicolor as the spec's fallback.
@@ -97,7 +129,7 @@ impl IconHelper {
     const RENDER_SIZE: u32 = 128;
 
     fn load_desktop_entries() -> Vec<DesktopEntry> {
-        let mut entries = Vec::new();
+        let mut found = Vec::new();
         for dir in DATA_DIRS.iter() {
             let Ok(dir_iter) = fs::read_dir(dir.join("applications")) else {
                 continue;
@@ -115,17 +147,20 @@ impl IconHelper {
                 let Some(section) = ini.section(Some("Desktop Entry")) else {
                     continue;
                 };
-                entries.push(DesktopEntry {
+                let usable = section.get("Hidden").is_none_or(|v| v.trim() != "true")
+                    && section.get("Type").is_none_or(|v| v.trim() == "Application");
+                let entry = DesktopEntry {
                     path: path.clone(),
                     name: section.get("Name").map(str::to_owned),
                     stem: stem.to_owned(),
                     wm_class: section.get("StartupWMClass").map(str::to_owned),
                     exec_stem: section.get("Exec").and_then(Self::exec_stem),
                     icon: section.get("Icon").map(|icon| icon.trim().to_owned()),
-                });
+                };
+                found.push((entry, usable));
             }
         }
-        entries
+        usable_entries(found)
     }
 
     fn exec_stem(exec: &str) -> Option<String> {
@@ -265,5 +300,17 @@ mod tests {
         assert_eq!(found(&entries[..2], "calc"), Some("org.gnome.Calc".into()));
         assert_eq!(found(&entries[..1], "calc"), Some("via-exec".into()));
         assert_eq!(found(&entries, "nothing"), None);
+    }
+
+    #[test]
+    fn a_hidden_user_entry_removes_the_system_entry_of_the_same_name() {
+        let found = vec![
+            (entry("org.gnome.Calc", None, None), false),
+            (entry("org.gnome.Calc", None, None), true),
+            (entry("helper", None, None), false),
+            (entry("files", None, None), true),
+        ];
+        let stems: Vec<_> = usable_entries(found).into_iter().map(|e| e.stem).collect();
+        assert_eq!(stems, ["files"]);
     }
 }

@@ -32,6 +32,9 @@ pub struct Daemon {
     /// `None` while the compositor centers it.
     top: Option<u32>,
     renderer: Box<dyn Renderer>,
+    /// The configured backend `renderer` was built for, even when a GPU backend
+    /// fell back to software.
+    render_backend: RenderBackend,
     wayland_client: WaylandClient,
     wayland_client_q: EventQueue<WaylandClient>,
     wayland_client_rx: UnboundedReceiver<WaylandClientEvent>,
@@ -113,6 +116,18 @@ impl SettingsRequest {
     }
 }
 
+/// Replaces this process with a fresh run of the same binary and arguments,
+/// keeping its process ID. Returns only if that fails.
+fn restart_in_place() -> anyhow::Error {
+    use std::os::unix::process::CommandExt;
+    let mut args = std::env::args_os();
+    let mut command = std::process::Command::new("/proc/self/exe");
+    if let Some(arg0) = args.next() {
+        command.arg0(arg0);
+    }
+    anyhow::Error::new(command.args(args).exec()).context("could not restart the daemon")
+}
+
 impl Daemon {
     pub const DEFAULT_REQ_MODIFIER: [Modifier; 1] = [Modifier::Alt];
 
@@ -127,7 +142,8 @@ impl Daemon {
         let (renderer_tx, renderer_rx) = mpsc::unbounded_channel();
 
         let preview_resizer = ImageResizer::new();
-        let renderer: Box<dyn Renderer> = match config_handle.get_config().render_backend {
+        let render_backend = config_handle.get_config().render_backend;
+        let renderer: Box<dyn Renderer> = match render_backend {
             RenderBackend::Software => Box::new(SoftwareRenderer::new()),
             backends => match WgpuRenderer::new(backends).await {
                 Ok(gpu) => Box::new(gpu),
@@ -146,6 +162,7 @@ impl Daemon {
             requested: (800, 400),
             top: None,
             renderer,
+            render_backend,
             wayland_client,
             wayland_client_q,
             wayland_client_rx,
@@ -172,6 +189,17 @@ impl Daemon {
     async fn run_loop(&mut self) -> anyhow::Result<()> {
         loop {
             self.wayland_client_q.flush()?;
+
+            // The switcher's textures live in its renderer, so a new backend needs a
+            // fresh daemon. Waiting until it is hidden keeps the restart unseen.
+            let wanted = self.config_handle.get_config().render_backend;
+            if !self.visible && wanted != self.render_backend {
+                tracing::info!(
+                    "Restarting to switch the render backend from {:?} to {wanted:?}",
+                    self.render_backend
+                );
+                return Err(restart_in_place());
+            }
 
             let Some(read_guard) = self.wayland_client_q.prepare_read() else {
                 self.wayland_client_q.dispatch_pending(&mut self.wayland_client)?;

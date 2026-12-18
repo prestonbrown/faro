@@ -459,7 +459,7 @@ impl App {
                 settings::item_row(vec![
                     widget::column::with_children(vec![
                         widget::text::body("Render backend").into(),
-                        widget::text::caption("Takes effect the next time Faro starts").into(),
+                        widget::text::caption("Faro restarts to apply it, which clears Recently closed").into(),
                     ])
                     .width(Length::Fill)
                     .into(),

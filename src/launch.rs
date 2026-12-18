@@ -291,4 +291,24 @@ mod tests {
     fn single_quotes_keep_their_contents_as_one_argument() {
         assert_eq!(words("sh -c 'foo  \"bar\" $x'"), ["sh", "-c", "foo  \"bar\" $x"]);
     }
+
+    #[test]
+    fn launching_a_desktop_file_runs_its_exec_line() {
+        let dir = std::env::temp_dir().join(format!("faro launch run {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("it ran");
+        let file = dir.join("touch.desktop");
+        std::fs::write(
+            &file,
+            format!("[Desktop Entry]\nType=Application\nName=Touch\nExec=touch \"{}\" %U\n", marker.display()),
+        )
+        .unwrap();
+        launch_desktop_file(&file).unwrap();
+        let ran = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            marker.exists()
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(ran, "the Exec program did not run within 2 s");
+    }
 }

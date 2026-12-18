@@ -6,7 +6,7 @@ use std::{
     process::{Command, Stdio},
 };
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 use ini::{Ini, ParseOption};
 
 use crate::icon_helper::IconHelper;
@@ -14,8 +14,60 @@ use crate::icon_helper::IconHelper;
 /// Launches the app whose windows report `app_id`.
 pub fn launch_app(app_id: &str) -> anyhow::Result<()> {
     let entry = IconHelper::desktop_entry_for_app_id(app_id)
-        .with_context(|| format!("no desktop entry for {app_id}"))?;
+        .with_context(|| format!("No installed app matches {app_id}."))?;
     launch_desktop_file(entry.path())
+}
+
+/// Tells the user that `app_id` could not be started, with a desktop
+/// notification when `notify-send` is installed, and in the log.
+pub fn report_failure(app_id: &str, err: &anyhow::Error) {
+    tracing::warn!("Could not launch {app_id}: {err:#}");
+    let name = IconHelper::desktop_entry_for_app_id(app_id)
+        .and_then(|entry| entry.name().map(str::to_owned))
+        .unwrap_or_else(|| app_id.to_owned());
+    let spawned = Command::new("notify-send")
+        .args(["--app-name=Faro", "--icon=dialog-error"])
+        .arg(format!("Could not start {name}"))
+        .arg(format!("{err:#}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    if let Ok(mut child) = spawned {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+    }
+}
+
+/// Terminals that can run a command, most preferred first, each with the
+/// argument that comes before the command (empty when none is needed).
+const TERMINALS: [(&str, &str); 8] = [
+    ("cosmic-term", "-e"),
+    ("x-terminal-emulator", "-e"),
+    ("alacritty", "-e"),
+    ("foot", ""),
+    ("kitty", ""),
+    ("konsole", "-e"),
+    ("gnome-terminal", "--"),
+    ("xterm", "-e"),
+];
+
+/// The terminal to run a `Terminal=true` app in, as a program and the
+/// arguments before the app's command: `$TERMINAL` when set, else the first
+/// installed one from `TERMINALS`.
+fn terminal_prefix(terminal_env: Option<&str>, installed: impl Fn(&str) -> bool) -> Option<Vec<String>> {
+    if let Some(terminal) = terminal_env.map(str::trim).filter(|t| !t.is_empty()) {
+        return Some(vec![terminal.to_owned(), "-e".to_owned()]);
+    }
+    TERMINALS.iter().find(|(program, _)| installed(program)).map(|(program, flag)| {
+        std::iter::once(*program).chain((!flag.is_empty()).then_some(*flag)).map(str::to_owned).collect()
+    })
+}
+
+fn on_path(program: &str) -> bool {
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
 }
 
 /// Starts the program a desktop file's `Exec` names, detached from Faro:
@@ -30,7 +82,7 @@ pub fn launch_desktop_file(path: &Path) -> anyhow::Result<()> {
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()
-        .with_context(|| format!("starting {}", command.program))?;
+        .with_context(|| format!("Could not run {}.", command.program))?;
     // Reaps the child when it exits so it doesn't linger as a zombie.
     std::thread::spawn(move || {
         let _ = child.wait();
@@ -57,16 +109,20 @@ impl LaunchCommand {
                 ..Default::default()
             },
         )
-        .with_context(|| format!("reading {}", path.display()))?;
+        .with_context(|| format!("Could not read {}.", path.display()))?;
         let section = ini
             .section(Some("Desktop Entry"))
-            .context("no [Desktop Entry] section")?;
-        if section.get("Terminal").is_some_and(|v| v.trim() == "true") {
-            bail!("{} needs a terminal", path.display());
+            .context("Its .desktop file has no [Desktop Entry] section.")?;
+        let in_terminal = section.get("Terminal").is_some_and(|v| v.trim() == "true");
+        let exec = section.get("Exec").context("Its .desktop file has no Exec line.")?;
+        let mut words = parse_exec(exec);
+        if in_terminal {
+            let terminal = std::env::var("TERMINAL").ok();
+            let prefix = terminal_prefix(terminal.as_deref(), on_path).context("It needs a terminal, and none was found.")?;
+            words.splice(0..0, prefix);
         }
-        let exec = section.get("Exec").context("no Exec line")?;
-        let mut words = parse_exec(exec).into_iter();
-        let program = words.next().context("empty Exec line")?;
+        let mut words = words.into_iter();
+        let program = words.next().context("Its .desktop file has an empty Exec line.")?;
         Ok(Self {
             program,
             args: words.collect(),
@@ -310,5 +366,16 @@ mod tests {
         });
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(ran, "the Exec program did not run within 2 s");
+    }
+
+    #[test]
+    fn terminal_apps_run_in_terminal_env_or_the_first_installed_terminal() {
+        let none = |_: &str| false;
+        assert_eq!(terminal_prefix(Some("wezterm"), none), Some(vec!["wezterm".into(), "-e".into()]));
+        assert_eq!(terminal_prefix(Some("  "), |p| p == "xterm"), Some(vec!["xterm".into(), "-e".into()]));
+        let installed = |p: &str| matches!(p, "kitty" | "xterm" | "gnome-terminal");
+        assert_eq!(terminal_prefix(None, installed), Some(vec!["kitty".into()]));
+        assert_eq!(terminal_prefix(None, |p| p == "gnome-terminal"), Some(vec!["gnome-terminal".into(), "--".into()]));
+        assert_eq!(terminal_prefix(None, none), None);
     }
 }

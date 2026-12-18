@@ -379,7 +379,7 @@ impl Daemon {
             GuiEvent::ItemClicked(window_id) => self.wayland_client.activate_window(window_id),
             GuiEvent::Launch(app_id) => {
                 if let Err(err) = crate::launch::launch_app(&app_id) {
-                    tracing::warn!("Could not launch {app_id}: {err:#}");
+                    crate::launch::report_failure(&app_id, &err);
                 }
             }
             _ => {}

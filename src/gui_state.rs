@@ -4,7 +4,6 @@ use egui::{ColorImage, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
 
 use crate::{
     config_worker::{Config, MaxWidth},
-    gui::GuiEvent,
     ipc::Style,
     theme::Palette,
 };
@@ -459,14 +458,21 @@ impl ToolbarButton {
     ];
 }
 
+/// What a toolbar click asks of the daemon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolbarAction {
+    ChooseStyle(Style),
+    OpenSettings,
+}
+
 impl ToolbarButton {
-    /// What clicking the button asks of the daemon. The button of the layout
-    /// already shown does nothing.
-    pub fn click_event(self, active: bool) -> Option<GuiEvent> {
+    /// What clicking the button asks for. The button of the layout already
+    /// shown does nothing.
+    pub fn click_action(self, active: bool) -> Option<ToolbarAction> {
         match self {
             ToolbarButton::Style(_) if active => None,
-            ToolbarButton::Style(style) => Some(GuiEvent::StyleChosen(style)),
-            ToolbarButton::Settings => Some(GuiEvent::SettingsClicked),
+            ToolbarButton::Style(style) => Some(ToolbarAction::ChooseStyle(style)),
+            ToolbarButton::Settings => Some(ToolbarAction::OpenSettings),
         }
     }
 }
@@ -1970,20 +1976,20 @@ mod tests {
 
     #[test]
     fn the_gear_asks_for_settings_and_a_layout_button_asks_for_its_style() {
-        assert!(matches!(
-            ToolbarButton::Settings.click_event(false),
-            Some(GuiEvent::SettingsClicked)
-        ));
+        assert_eq!(
+            ToolbarButton::Settings.click_action(false),
+            Some(ToolbarAction::OpenSettings)
+        );
         // The gear is never "active", so it responds even when the flag is set.
-        assert!(matches!(
-            ToolbarButton::Settings.click_event(true),
-            Some(GuiEvent::SettingsClicked)
-        ));
-        assert!(matches!(
-            ToolbarButton::Style(Style::Fan).click_event(false),
-            Some(GuiEvent::StyleChosen(Style::Fan))
-        ));
-        assert!(ToolbarButton::Style(Style::Fan).click_event(true).is_none());
+        assert_eq!(
+            ToolbarButton::Settings.click_action(true),
+            Some(ToolbarAction::OpenSettings)
+        );
+        assert_eq!(
+            ToolbarButton::Style(Style::Fan).click_action(false),
+            Some(ToolbarAction::ChooseStyle(Style::Fan))
+        );
+        assert_eq!(ToolbarButton::Style(Style::Fan).click_action(true), None);
     }
 
     #[test]

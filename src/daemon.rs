@@ -16,6 +16,7 @@ use tracing::{debug, trace};
 use crate::{
     config_worker::{ConfigEvent, ConfigHandle, RenderBackend},
     gui::{Gui, GuiEvent},
+    gui_state::Activation,
     image_resizer::ImageResizer,
     ipc::{Direction, FaroIpc, IpcCommand, Modifier},
     launch::SETTINGS_APP_ID,
@@ -304,7 +305,7 @@ impl Daemon {
                                 if self.visible
                                     && let Some(activation) = self.gui.selected_activation()
                                 {
-                                    self.activate(activation.into())?;
+                                    self.activate(activation)?;
                                 } else if self.visible {
                                     self.update_visibility(false)?;
                                 }
@@ -429,9 +430,9 @@ impl Daemon {
                     drop(async_fd);
                     drop(read_guard);
                     match event {
-                        event @ (GuiEvent::ItemClicked(_) | GuiEvent::Launch(_)) => {
+                        GuiEvent::Activate(activation) => {
                             if self.visible {
-                                self.activate(event)?;
+                                self.activate(activation)?;
                             }
                         }
                         GuiEvent::CloseClicked(window_id) => {
@@ -566,16 +567,15 @@ impl Daemon {
 
     /// Hides the switcher, then switches to the chosen window or starts the
     /// chosen app.
-    fn activate(&mut self, event: GuiEvent) -> anyhow::Result<()> {
+    fn activate(&mut self, activation: Activation) -> anyhow::Result<()> {
         self.update_visibility(false)?;
-        match event {
-            GuiEvent::ItemClicked(window_id) => self.wayland_client.activate_window(window_id),
-            GuiEvent::Launch(app_id) => {
+        match activation {
+            Activation::Window(window_id) => self.wayland_client.activate_window(window_id),
+            Activation::Launch(app_id) => {
                 if let Err(err) = crate::launch::launch_app(&app_id) {
                     crate::launch::report_failure(&app_id, &err);
                 }
             }
-            _ => {}
         }
         Ok(())
     }

@@ -4,8 +4,8 @@ use crate::{
     config_worker::Config,
     draw::{Fill, warped_outline, warped_rounded_rect},
     gui_state::{
-        Activation, ClosedWindow, Entry, FanCard, GuiState, Item, LayoutResult, PinnedApp, Section, ToolbarButton,
-        carousel_card, fan_card, find_match, metrics, same_app, stage_focus_offset,
+        Activation, ClosedWindow, Entry, FanCard, GuiState, Item, LayoutResult, PinnedApp, Section, ToolbarAction,
+        ToolbarButton, carousel_card, fan_card, find_match, metrics, same_app, stage_focus_offset,
     },
     icon_helper::{IconHelper, IconWorker},
     image_resizer::ImageResizer,
@@ -24,9 +24,8 @@ use egui::{
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 pub enum GuiEvent {
-    ItemClicked(u32),
-    /// Start the app with this app id from its desktop entry.
-    Launch(String),
+    /// An entry was chosen by click, number key or Enter.
+    Activate(Activation),
     CloseClicked(u32),
     StyleChosen(Style),
     /// The toolbar's gear: open the settings window.
@@ -34,11 +33,11 @@ pub enum GuiEvent {
     Dismissed,
 }
 
-impl From<Activation> for GuiEvent {
-    fn from(activation: Activation) -> Self {
-        match activation {
-            Activation::Window(id) => GuiEvent::ItemClicked(id),
-            Activation::Launch(app_id) => GuiEvent::Launch(app_id),
+impl From<ToolbarAction> for GuiEvent {
+    fn from(action: ToolbarAction) -> Self {
+        match action {
+            ToolbarAction::ChooseStyle(style) => GuiEvent::StyleChosen(style),
+            ToolbarAction::OpenSettings => GuiEvent::SettingsClicked,
         }
     }
 }
@@ -225,7 +224,7 @@ impl Gui {
                         && let Some(number) = text.parse::<usize>().ok().filter(|n| (1..=9).contains(n))
                     {
                         if let Some(id) = self.state.get_numbered_item_id(number) {
-                            self.event_tx.send(GuiEvent::ItemClicked(id)).unwrap();
+                            self.event_tx.send(GuiEvent::Activate(Activation::Window(id))).unwrap();
                         }
                         continue;
                     }
@@ -249,7 +248,7 @@ impl Gui {
                     egui::Key::Backspace => self.state.pop_query(),
                     egui::Key::Enter => {
                         if let Some(activation) = self.state.selected_activation() {
-                            self.event_tx.send(activation.into()).unwrap();
+                            self.event_tx.send(GuiEvent::Activate(activation)).unwrap();
                         }
                     }
                     egui::Key::Escape => self.event_tx.send(GuiEvent::Dismissed).unwrap(),
@@ -650,7 +649,7 @@ fn item_target(
     if response.clicked()
         && let Some(activation) = layout.activation_at(position)
     {
-        ctx.send(activation.into());
+        ctx.send(GuiEvent::Activate(activation));
     }
     if response.hovered() {
         pointer.hovered_item = Some(position);
@@ -712,9 +711,9 @@ fn draw_toolbar(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx
             ToolbarButton::Settings => draw_gear_glyph(painter, rect.shrink(8.0), color),
         }
         if response.clicked()
-            && let Some(event) = button.click_event(active)
+            && let Some(action) = button.click_action(active)
         {
-            ctx.send(event);
+            ctx.send(action.into());
         }
     }
 }
@@ -1591,6 +1590,46 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    fn key_press(key: egui::Key) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        }
+    }
+
+    /// Adding windows starts icon lookups, which need a runtime to spawn on.
+    fn gui_with_windows(runtime: &tokio::runtime::Runtime, app_ids: &[&str]) -> Gui {
+        let _guard = runtime.enter();
+        let mut gui = Gui::new(&Config::default());
+        for (id, app_id) in app_ids.iter().enumerate() {
+            gui.add_item(id as u32);
+            gui.update_item_app_id(id as u32, app_id.to_string());
+        }
+        gui.reset_selected_item();
+        gui
+    }
+
+    #[test]
+    fn a_number_key_and_enter_each_activate_a_window() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let mut gui = gui_with_windows(&runtime, &["a", "b", "c"]);
+        gui.handle_events(vec![Event::Text("2".into())]);
+        let Ok(GuiEvent::Activate(Activation::Window(numbered))) = gui.event_rx.try_recv() else {
+            panic!("the number key should activate a window");
+        };
+        assert_eq!(Some(numbered), gui.state.get_numbered_item_id(2));
+
+        gui.handle_events(vec![key_press(egui::Key::Enter)]);
+        let Ok(GuiEvent::Activate(Activation::Window(selected))) = gui.event_rx.try_recv() else {
+            panic!("Enter should activate the selected window");
+        };
+        // Opening the switcher selects the previously used window.
+        assert_eq!(selected, 1);
+    }
 
     #[test]
     fn ages_read_naturally() {

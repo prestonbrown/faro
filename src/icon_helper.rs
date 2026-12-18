@@ -13,8 +13,11 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 pub struct IconHelper;
 
-struct DesktopEntry {
+/// An installed application's `.desktop` file, as far as Faro reads it.
+pub struct DesktopEntry {
+    path: PathBuf,
     stem: String,
+    name: Option<String>,
     wm_class: Option<String>,
     exec_stem: Option<String>,
     icon: Option<String>,
@@ -47,7 +50,45 @@ lazy_static! {
     static ref DESKTOP_ENTRIES: Vec<DesktopEntry> = IconHelper::load_desktop_entries();
 }
 
+impl DesktopEntry {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The localized-free `Name=` value.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// Whether this entry belongs to windows reporting `app_id`: file name,
+    /// `StartupWMClass`, last reverse-DNS part of the file name, then the
+    /// `Exec` program, in that order of preference.
+    fn rules() -> [&'static dyn Fn(&DesktopEntry, &str) -> bool; 4] {
+        fn same(candidate: &str, app_id: &str) -> bool {
+            candidate.eq_ignore_ascii_case(app_id)
+        }
+        [
+            &|e, id| same(&e.stem, id),
+            &|e, id| e.wm_class.as_deref().is_some_and(|c| same(c, id)),
+            &|e, id| e.stem.rsplit('.').next().is_some_and(|c| same(c, id)),
+            &|e, id| e.exec_stem.as_deref().is_some_and(|c| same(c, id)),
+        ]
+    }
+}
+
+/// The first entry matching `app_id` by the best rule that matches any entry.
+fn find_entry<'a>(entries: &'a [DesktopEntry], app_id: &str) -> Option<&'a DesktopEntry> {
+    DesktopEntry::rules()
+        .iter()
+        .find_map(|rule| entries.iter().find(|entry| rule(entry, app_id)))
+}
+
 impl IconHelper {
+    /// The desktop entry that launches the app whose windows report `app_id`.
+    pub fn desktop_entry_for_app_id(app_id: &str) -> Option<&'static DesktopEntry> {
+        find_entry(&DESKTOP_ENTRIES, app_id)
+    }
+
     /// Themes searched in order; COSMIC's own first, hicolor as the spec's fallback.
     const THEMES: [&str; 4] = ["Cosmic", "Pop", "Adwaita", "hicolor"];
     const SIZES: [&str; 9] = [
@@ -75,6 +116,8 @@ impl IconHelper {
                     continue;
                 };
                 entries.push(DesktopEntry {
+                    path: path.clone(),
+                    name: section.get("Name").map(str::to_owned),
                     stem: stem.to_owned(),
                     wm_class: section.get("StartupWMClass").map(str::to_owned),
                     exec_stem: section.get("Exec").and_then(Self::exec_stem),
@@ -95,19 +138,7 @@ impl IconHelper {
 
     /// The icon name or path a window's app id maps to, via its desktop entry.
     fn icon_name_for_app_id(app_id: &str) -> Option<String> {
-        let matches = |candidate: &str| candidate.eq_ignore_ascii_case(app_id);
-        let rules: [&dyn Fn(&DesktopEntry) -> bool; 4] = [
-            &|e| matches(&e.stem),
-            &|e| e.wm_class.as_deref().is_some_and(matches),
-            &|e| e.stem.rsplit('.').next().is_some_and(matches),
-            &|e| e.exec_stem.as_deref().is_some_and(matches),
-        ];
-        rules.iter().find_map(|rule| {
-            DESKTOP_ENTRIES
-                .iter()
-                .find(|entry| rule(entry))
-                .and_then(|entry| entry.icon.clone())
-        })
+        Self::desktop_entry_for_app_id(app_id)?.icon.clone()
     }
 
     fn find_themed_icon(name: &str) -> Option<PathBuf> {
@@ -198,5 +229,41 @@ impl IconWorker {
 
     pub async fn recv(&mut self) -> Option<(String, DynamicImage)> {
         self.receiver.recv().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(stem: &str, wm_class: Option<&str>, exec: Option<&str>) -> DesktopEntry {
+        DesktopEntry {
+            path: PathBuf::from(format!("/apps/{stem}.desktop")),
+            stem: stem.to_owned(),
+            name: None,
+            wm_class: wm_class.map(str::to_owned),
+            exec_stem: exec.map(str::to_owned),
+            icon: None,
+        }
+    }
+
+    fn found(entries: &[DesktopEntry], app_id: &str) -> Option<String> {
+        find_entry(entries, app_id).map(|e| e.stem.clone())
+    }
+
+    #[test]
+    fn desktop_entries_match_by_stem_class_last_part_then_exec() {
+        let entries = [
+            entry("via-exec", None, Some("Calc")),
+            entry("org.gnome.Calc", None, None),
+            entry("other", Some("Calc"), None),
+        ];
+        // The file stem beats the class, the class beats the last part, the
+        // last part beats the Exec program, whatever the file order.
+        assert_eq!(found(&entries, "org.gnome.calc"), Some("org.gnome.Calc".into()));
+        assert_eq!(found(&entries, "CALC"), Some("other".into()));
+        assert_eq!(found(&entries[..2], "calc"), Some("org.gnome.Calc".into()));
+        assert_eq!(found(&entries[..1], "calc"), Some("via-exec".into()));
+        assert_eq!(found(&entries, "nothing"), None);
     }
 }

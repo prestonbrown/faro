@@ -6,6 +6,7 @@ pub mod gui_state;
 pub mod icon_helper;
 pub mod image_resizer;
 pub mod ipc;
+pub mod launch;
 pub mod renderer;
 pub mod setup;
 pub mod theme;

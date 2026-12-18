@@ -7,6 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::launch::parse_exec;
 use anyhow::Context;
 use image::{DynamicImage, ImageReader};
 use ini::Ini;
@@ -81,6 +82,11 @@ impl DesktopEntry {
         self.name.as_deref()
     }
 
+    /// The `Name=` value, else `fallback`.
+    pub fn name_or<'a>(&'a self, fallback: &'a str) -> &'a str {
+        self.name().unwrap_or(fallback)
+    }
+
     /// Whether this entry belongs to windows reporting `app_id`: file name,
     /// `StartupWMClass`, last reverse-DNS part of the file name, then the
     /// `Exec` program, in that order of preference.
@@ -107,6 +113,16 @@ fn usable_entries(found: Vec<(DesktopEntry, bool)>) -> Vec<DesktopEntry> {
         .into_iter()
         .filter(|(entry, _)| seen.insert(entry.stem.clone()))
         .filter_map(|(entry, usable)| usable.then_some(entry))
+        .collect()
+}
+
+/// Icon names to try for `app_id`, best first: the desktop entry's `Icon=`, the app id,
+/// then the app id in lowercase.
+fn icon_candidate_names(entry_icon: Option<&str>, app_id: &str) -> Vec<String> {
+    entry_icon
+        .into_iter()
+        .chain([app_id, &app_id.to_lowercase()])
+        .map(str::to_owned)
         .collect()
 }
 
@@ -142,12 +158,26 @@ impl IconHelper {
         DESKTOP_ENTRIES.lock().unwrap().1.clone()
     }
 
+    /// What to show for the app whose windows report `app_id`: its desktop
+    /// entry's name, else the app id.
+    pub fn app_name(app_id: &str) -> String {
+        match Self::desktop_entry_for_app_id(app_id) {
+            Some(entry) => entry.name_or(app_id).to_owned(),
+            None => app_id.to_owned(),
+        }
+    }
+
     /// The icon file for the app whose windows report `app_id`, if one is installed.
     pub fn icon_path_for_app_id(app_id: &str) -> Option<PathBuf> {
-        Self::icon_name_for_app_id(app_id)
+        Self::icon_paths(app_id).next()
+    }
+
+    /// The icon files that exist for `app_id`, best first.
+    fn icon_paths(app_id: &str) -> impl Iterator<Item = PathBuf> {
+        let entry_icon = Self::icon_name_for_app_id(app_id);
+        icon_candidate_names(entry_icon.as_deref(), app_id)
             .into_iter()
-            .chain([app_id.to_owned(), app_id.to_lowercase()])
-            .find_map(|name| Self::resolve_icon_path(&name))
+            .filter_map(|name| Self::resolve_icon_path(&name))
     }
 
     /// Themes searched in order; COSMIC's own first, hicolor as the spec's fallback.
@@ -193,9 +223,13 @@ impl IconHelper {
         Some((entry, usable))
     }
 
+    /// The file name, without extension, of the program an `Exec=` line runs.
     fn exec_stem(exec: &str) -> Option<String> {
-        let token = exec.split_whitespace().next()?.trim_matches('"');
-        Path::new(token).file_stem().and_then(OsStr::to_str).map(str::to_owned)
+        let program = parse_exec(exec).into_iter().next()?;
+        Path::new(&program)
+            .file_stem()
+            .and_then(OsStr::to_str)
+            .map(str::to_owned)
     }
 
     /// The icon name or path a window's app id maps to, via its desktop entry.
@@ -259,12 +293,7 @@ impl IconHelper {
     }
 
     fn get_icon_for_app_id(app_id: &str) -> Option<DynamicImage> {
-        let candidates = Self::icon_name_for_app_id(app_id)
-            .into_iter()
-            .chain([app_id.to_owned(), app_id.to_lowercase()]);
-        candidates
-            .filter_map(|name| Self::resolve_icon_path(&name))
-            .find_map(|path| Self::read_image(&path).ok())
+        Self::icon_paths(app_id).find_map(|path| Self::read_image(&path).ok())
     }
 }
 
@@ -334,6 +363,34 @@ mod tests {
         assert_eq!(found(&entries[..2], "calc"), Some("org.gnome.Calc".into()));
         assert_eq!(found(&entries[..1], "calc"), Some("via-exec".into()));
         assert_eq!(found(&entries, "nothing"), None);
+    }
+
+    #[test]
+    fn the_program_of_an_exec_line_may_be_a_quoted_path_with_spaces() {
+        assert_eq!(
+            IconHelper::exec_stem("\"/opt/My App/my-app\" --flag %U"),
+            Some("my-app".into())
+        );
+        assert_eq!(IconHelper::exec_stem("env FOO=1 app"), Some("env".into()));
+        assert_eq!(IconHelper::exec_stem("/usr/bin/calc.sh"), Some("calc".into()));
+        assert_eq!(IconHelper::exec_stem(""), None);
+    }
+
+    #[test]
+    fn icons_are_tried_from_the_entry_then_the_app_id_then_its_lowercase() {
+        assert_eq!(
+            icon_candidate_names(Some("calc-icon"), "Org.Calc"),
+            ["calc-icon", "Org.Calc", "org.calc"]
+        );
+        assert_eq!(icon_candidate_names(None, "Calc"), ["Calc", "calc"]);
+    }
+
+    #[test]
+    fn a_name_falls_back_to_what_the_caller_gives() {
+        let mut named = entry("org.gnome.Calc", None, None);
+        assert_eq!(named.name_or("fallback"), "fallback");
+        named.name = Some("Calculator".into());
+        assert_eq!(named.name_or("fallback"), "Calculator");
     }
 
     #[test]

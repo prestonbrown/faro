@@ -8,8 +8,6 @@ use std::{
     time::Duration,
 };
 
-use anyhow::Context;
-
 use cosmic::ApplicationExt as _;
 use cosmic::{
     Element,
@@ -20,7 +18,6 @@ use cosmic::{
 use faro::{config_worker, icon_helper::IconHelper, launch, setup};
 use model::{AppChoice, NumField, PinOp, Store, WidthUnit};
 
-const APP_ID: &str = "io.github.prestonbrown.Faro";
 const ICON_SIZE: u16 = 28;
 /// How often the file is checked for edits made elsewhere.
 const FILE_POLL: Duration = Duration::from_secs(1);
@@ -95,9 +92,7 @@ impl App {
             .iter()
             .map(|app_id| PinRow {
                 app_id: app_id.clone(),
-                name: IconHelper::desktop_entry_for_app_id(app_id)
-                    .and_then(|entry| entry.name().map(str::to_owned))
-                    .unwrap_or_else(|| app_id.clone()),
+                name: IconHelper::app_name(app_id),
                 icon: IconHelper::icon_path_for_app_id(app_id),
             })
             .collect();
@@ -115,19 +110,13 @@ impl App {
     fn set_alt_tab(&mut self, on: bool) {
         self.alt_tab_note = None;
         let result = if on {
-            launch::find_program(
-                "faro",
-                std::env::current_exe().ok().as_deref(),
-                std::env::var_os("PATH").as_deref(),
-                Path::is_file,
-            )
-            .context("faro is not installed (looked next to faro-settings and on PATH)")
-            .and_then(|exe| setup::install_with(&exe))
-            .map(|report| {
-                if report.alt_tab_taken_by_other {
-                    self.alt_tab_note = Some("Alt+Tab is bound to another program. Faro left it alone.".into());
-                }
-            })
+            launch::find_installed("faro")
+                .and_then(|exe| setup::install_with(&exe))
+                .map(|report| {
+                    if report.alt_tab_taken_by_other {
+                        self.alt_tab_note = Some("Alt+Tab is bound to another program. Faro left it alone.".into());
+                    }
+                })
         } else {
             setup::uninstall()
         };
@@ -140,7 +129,7 @@ impl cosmic::Application for App {
     type Executor = cosmic::executor::Default;
     type Flags = Flags;
     type Message = Message;
-    const APP_ID: &'static str = APP_ID;
+    const APP_ID: &'static str = launch::SETTINGS_APP_ID;
 
     fn core(&self) -> &Core {
         &self.core
@@ -160,7 +149,7 @@ impl cosmic::Application for App {
                 .filter(|entry| entry.is_listed())
                 .map(|entry| AppChoice {
                     app_id: entry.app_id().to_owned(),
-                    name: entry.name().unwrap_or(entry.app_id()).to_owned(),
+                    name: entry.name_or(entry.app_id()).to_owned(),
                     icon: None,
                 })
                 .collect(),

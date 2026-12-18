@@ -22,9 +22,7 @@ pub fn launch_app(app_id: &str) -> anyhow::Result<()> {
 /// notification when `notify-send` is installed, and in the log.
 pub fn report_failure(app_id: &str, err: &anyhow::Error) {
     tracing::warn!("Could not launch {app_id}: {err:#}");
-    let name = IconHelper::desktop_entry_for_app_id(app_id)
-        .and_then(|entry| entry.name().map(str::to_owned))
-        .unwrap_or_else(|| app_id.to_owned());
+    let name = IconHelper::app_name(app_id);
     let mut notify = Command::new("notify-send");
     notify
         .args(["--app-name=Faro", "--icon=dialog-error"])
@@ -173,6 +171,8 @@ impl LaunchCommand {
 
 /// File name of the settings window's program.
 pub const SETTINGS_PROGRAM: &str = "faro-settings";
+/// The settings window's app id: its desktop entry name and Wayland app id.
+pub const SETTINGS_APP_ID: &str = "io.github.prestonbrown.Faro";
 
 /// Where `program` is: next to `current_exe` first, so a build tree or an
 /// unpacked tarball works without an install, else the first directory on
@@ -225,7 +225,8 @@ pub fn run_program(program: &str, args: &[&str]) -> anyhow::Result<()> {
         .with_context(|| format!("{} {} failed", program, args.join(" ")))
 }
 
-fn find_installed(program: &str) -> anyhow::Result<PathBuf> {
+/// One of Faro's programs: next to the running program, else on `PATH`.
+pub fn find_installed(program: &str) -> anyhow::Result<PathBuf> {
     find_program(
         program,
         std::env::current_exe().ok().as_deref(),

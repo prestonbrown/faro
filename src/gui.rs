@@ -103,10 +103,7 @@ impl Gui {
                 if !self.icons.contains_key(app_id) {
                     self.icon_worker.get_icon(app_id);
                 }
-                let name = IconHelper::desktop_entry_for_app_id(app_id)
-                    .and_then(|entry| entry.name().map(str::to_owned))
-                    .unwrap_or_else(|| app_id.clone());
-                PinnedApp::new(app_id, name)
+                PinnedApp::new(app_id, IconHelper::app_name(app_id))
             })
             .collect();
         self.state.set_pinned(pinned);

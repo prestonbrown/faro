@@ -18,6 +18,7 @@ use crate::{
     gui::{Gui, GuiEvent},
     image_resizer::ImageResizer,
     ipc::{Direction, FaroIpc, IpcCommand, Modifier},
+    launch::SETTINGS_APP_ID,
     renderer::{Renderer, SoftwareRenderer, WgpuRenderer},
     timer::Timer,
     wayland_client::{WaylandClient, capture_to_rgb},
@@ -72,9 +73,6 @@ pub struct Daemon {
     /// The gear was clicked and the daemon is waiting for a focus token.
     settings_request: SettingsRequest,
 }
-
-/// App id the settings window runs under; the focus token names it.
-const SETTINGS_APP_ID: &str = "io.github.prestonbrown.Faro";
 
 /// When a freshly requested switcher should appear. A switcher kept open by
 /// held modifiers waits `show_delay_ms`, so a quick tap never shows it;

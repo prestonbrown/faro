@@ -206,31 +206,67 @@ fn write_with_backup(path: &Path, contents: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Binds Alt+Tab and sets up autostart for this user.
-pub fn install() -> anyhow::Result<()> {
-    let exe = std::env::current_exe()?;
-    let (next, previous) = binding_commands(&exe);
-    let path = shortcuts_path().ok_or_else(|| anyhow::anyhow!("no home directory"))?;
-    let existing = fs::read_to_string(&path).ok();
+/// What `install` did that the caller may want to tell the user.
+#[derive(Debug, PartialEq)]
+pub struct InstallReport {
+    /// Alt+Tab is bound to another program, which Faro leaves alone.
+    pub alt_tab_taken_by_other: bool,
+}
+
+/// Where setup writes; each is `None` when the user's home is unknown.
+struct SetupPaths {
+    shortcuts: Option<PathBuf>,
+    autostart: Option<PathBuf>,
+    marker: Option<PathBuf>,
+}
+
+impl SetupPaths {
+    fn for_user() -> Self {
+        Self {
+            shortcuts: shortcuts_path(),
+            autostart: user_autostart_path(),
+            marker: marker_path(),
+        }
+    }
+}
+
+/// Binds Alt+Tab and sets up autostart for this user, pointing both at the
+/// running `faro` binary.
+pub fn install() -> anyhow::Result<InstallReport> {
+    install_with(&std::env::current_exe()?)
+}
+
+/// Like `install`, for programs other than `faro` (the settings window) that
+/// must bind the `faro` binary at `exe`.
+pub fn install_with(exe: &Path) -> anyhow::Result<InstallReport> {
+    install_at(exe, &SetupPaths::for_user())
+}
+
+fn install_at(exe: &Path, paths: &SetupPaths) -> anyhow::Result<InstallReport> {
+    let (next, previous) = binding_commands(exe);
+    let path = paths.shortcuts.as_ref().ok_or_else(|| anyhow::anyhow!("no home directory"))?;
+    let existing = fs::read_to_string(path).ok();
+    let mut report = InstallReport { alt_tab_taken_by_other: false };
     match bind(existing.as_deref(), &next, &previous) {
         BindResult::Write(contents) => {
-            write_with_backup(&path, &contents)?;
+            write_with_backup(path, &contents)?;
             tracing::info!("bound Alt+Tab to Faro in {}", path.display());
         }
         BindResult::AlreadyBound => {}
         BindResult::TakenByOther => {
+            report.alt_tab_taken_by_other = true;
             tracing::warn!("Alt+Tab is bound to another program in {}; left as is", path.display())
         }
     }
 
     // A package install provides a system autostart entry; otherwise add the user's own.
-    if let Some(autostart) = user_autostart_path() {
+    if let Some(autostart) = &paths.autostart {
         let system = Path::new(SYSTEM_AUTOSTART).exists();
-        if system && is_our_autostart_override(&autostart) {
-            fs::remove_file(&autostart)?;
+        if system && is_our_autostart_override(autostart) {
+            fs::remove_file(autostart)?;
         } else if !system && !autostart.exists() {
             write_with_backup(
-                &autostart,
+                autostart,
                 &format!(
                     "[Desktop Entry]\nType=Application\nName=Faro\nComment=Window switcher\nExec={} daemon\nNoDisplay=true\n",
                     shell_quote(&exe.to_string_lossy())
@@ -239,13 +275,13 @@ pub fn install() -> anyhow::Result<()> {
         }
     }
 
-    if let Some(marker) = marker_path() {
+    if let Some(marker) = &paths.marker {
         if let Some(dir) = marker.parent() {
             fs::create_dir_all(dir)?;
         }
         fs::write(marker, env!("CARGO_PKG_VERSION"))?;
     }
-    Ok(())
+    Ok(report)
 }
 
 fn is_our_autostart_override(path: &Path) -> bool {
@@ -324,6 +360,46 @@ mod tests {
         assert!(!is_bound(other));
         assert!(!is_bound(cosmic));
         assert!(!is_bound(""));
+    }
+
+    fn temp_paths(name: &str) -> (PathBuf, SetupPaths) {
+        let dir = std::env::temp_dir().join(format!("faro-setup-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let paths = SetupPaths {
+            shortcuts: Some(dir.join("system_actions")),
+            autostart: Some(dir.join("autostart/faro.desktop")),
+            marker: Some(dir.join("state/setup-done")),
+        };
+        (dir, paths)
+    }
+
+    #[test]
+    fn installing_binds_the_given_binary_for_alt_tab_and_autostart() {
+        let (dir, paths) = temp_paths("binary");
+
+        let report = install_at(Path::new("/opt/faro/faro"), &paths).unwrap();
+
+        let shortcuts = fs::read_to_string(paths.shortcuts.as_ref().unwrap()).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(!report.alt_tab_taken_by_other);
+        assert!(shortcuts.contains("\"/opt/faro/faro show --next"), "{shortcuts}");
+        assert!(shortcuts.contains("/opt/faro/faro show --previous"), "{shortcuts}");
+        assert!(!shortcuts.contains("faro-settings"));
+    }
+
+    #[test]
+    fn installing_over_another_programs_binding_reports_it_and_keeps_the_binding() {
+        let (dir, paths) = temp_paths("taken");
+        let other = "{\n    WindowSwitcher: \"rofi\",\n}\n";
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(paths.shortcuts.as_ref().unwrap(), other).unwrap();
+
+        let report = install_at(Path::new("/opt/faro/faro"), &paths).unwrap();
+
+        let after = fs::read_to_string(paths.shortcuts.as_ref().unwrap()).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(report.alt_tab_taken_by_other);
+        assert_eq!(after, other);
     }
 
     #[test]

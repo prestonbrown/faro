@@ -71,11 +71,16 @@ async fn main() {
             }
         }
         Commands::Bind => {
-            if let Err(err) = faro::setup::install() {
-                eprintln!("faro bind: {err:#}");
-                std::process::exit(1);
+            match faro::setup::install() {
+                Ok(report) if report.alt_tab_taken_by_other => {
+                    println!("Alt+Tab is bound to another program and was left alone. Faro starts at login.")
+                }
+                Ok(_) => println!("Alt+Tab opens Faro. Faro starts at login."),
+                Err(err) => {
+                    eprintln!("faro bind: {err:#}");
+                    std::process::exit(1);
+                }
             }
-            println!("Alt+Tab opens Faro. Faro starts at login.");
         }
         Commands::Settings => {
             if let Err(err) = faro::launch::spawn_settings() {

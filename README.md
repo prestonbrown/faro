@@ -127,6 +127,7 @@ Options for `faro show`:
 Open Faro from the app launcher to change its settings. The gear in the switcher's toolbar and `faro` in a terminal open the same window.
 
 - Changes apply immediately; there is no Apply button.
+- The render backend is the exception: it takes effect the next time Faro starts.
 - It covers the layout, maximum width, show delay, blur, pinned apps, sizes, the Alt+Tab binding and the render backend.
 - "Reset to defaults" removes the keys Faro owns and keeps the rest of the file.
 - "Show switcher" opens the switcher so you can see a change.
@@ -170,7 +171,7 @@ Faro doesn't support other desktops yet.
 ## Troubleshooting
 
 - If Alt+Tab does nothing, check that the daemon is running (`pgrep -a faro`) and that the shortcut can find the `faro` binary.
-- If the switcher is blank or doesn't appear, set `render_backend = "Software"`.
+- If the switcher is blank or doesn't appear, set `render_backend = "Software"`, then log out and back in.
 - For logs, run `RUST_LOG=faro=debug faro daemon`.
 
 ## Development

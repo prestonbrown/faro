@@ -32,9 +32,6 @@ pub struct Daemon {
     /// `None` while the compositor centers it.
     top: Option<u32>,
     renderer: Box<dyn Renderer>,
-    /// The backend `renderer` was built for: the configured one, even when a GPU
-    /// backend fell back to software, so a failing GPU is not retried every loop.
-    render_backend: RenderBackend,
     wayland_client: WaylandClient,
     wayland_client_q: EventQueue<WaylandClient>,
     wayland_client_rx: UnboundedReceiver<WaylandClientEvent>,
@@ -116,21 +113,6 @@ impl SettingsRequest {
     }
 }
 
-/// A renderer for `backend`, falling back to software rendering when no GPU
-/// backend can start.
-async fn build_renderer(backend: RenderBackend) -> Box<dyn Renderer> {
-    match backend {
-        RenderBackend::Software => Box::new(SoftwareRenderer::new()),
-        backends => match WgpuRenderer::new(backends).await {
-            Ok(gpu) => Box::new(gpu),
-            Err(err) => {
-                tracing::warn!("GPU rendering unavailable, using the software renderer: {err:#}");
-                Box::new(SoftwareRenderer::new())
-            }
-        },
-    }
-}
-
 impl Daemon {
     pub const DEFAULT_REQ_MODIFIER: [Modifier; 1] = [Modifier::Alt];
 
@@ -145,8 +127,16 @@ impl Daemon {
         let (renderer_tx, renderer_rx) = mpsc::unbounded_channel();
 
         let preview_resizer = ImageResizer::new();
-        let render_backend = config_handle.get_config().render_backend;
-        let renderer = build_renderer(render_backend).await;
+        let renderer: Box<dyn Renderer> = match config_handle.get_config().render_backend {
+            RenderBackend::Software => Box::new(SoftwareRenderer::new()),
+            backends => match WgpuRenderer::new(backends).await {
+                Ok(gpu) => Box::new(gpu),
+                Err(err) => {
+                    tracing::warn!("GPU rendering unavailable, using the software renderer: {err:#}");
+                    Box::new(SoftwareRenderer::new())
+                }
+            },
+        };
 
         debug!("Initialized wayland layer client");
 
@@ -156,7 +146,6 @@ impl Daemon {
             requested: (800, 400),
             top: None,
             renderer,
-            render_backend,
             wayland_client,
             wayland_client_q,
             wayland_client_rx,
@@ -183,18 +172,6 @@ impl Daemon {
     async fn run_loop(&mut self) -> anyhow::Result<()> {
         loop {
             self.wayland_client_q.flush()?;
-
-            // The surface exists only while the switcher is visible, so a backend
-            // change from the config waits until the switcher is hidden.
-            let wanted = self.config_handle.get_config().render_backend;
-            if !self.visible && wanted != self.render_backend {
-                tracing::info!(
-                    "Switching the render backend from {:?} to {wanted:?}",
-                    self.render_backend
-                );
-                self.renderer = build_renderer(wanted).await;
-                self.render_backend = wanted;
-            }
 
             let Some(read_guard) = self.wayland_client_q.prepare_read() else {
                 self.wayland_client_q.dispatch_pending(&mut self.wayland_client)?;

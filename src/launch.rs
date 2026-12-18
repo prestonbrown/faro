@@ -150,6 +150,55 @@ impl LaunchCommand {
     }
 }
 
+/// File name of the settings window's program.
+pub const SETTINGS_PROGRAM: &str = "faro-settings";
+
+/// Where `program` is: next to `current_exe` first, so a build tree or an
+/// unpacked tarball works without an install, else the first directory on
+/// `path_var` that has it.
+pub fn find_program(
+    program: &str,
+    current_exe: Option<&Path>,
+    path_var: Option<&std::ffi::OsStr>,
+    is_file: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    let beside = current_exe.and_then(Path::parent).map(|dir| dir.join(program));
+    let on_path = path_var
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .map(|dir| dir.join(program));
+    beside.into_iter().chain(on_path).find(|p| is_file(p))
+}
+
+/// Starts the settings window; see `spawn_program`.
+pub fn spawn_settings() -> anyhow::Result<()> {
+    spawn_program(SETTINGS_PROGRAM, &[])
+}
+
+/// Starts one of Faro's programs (found as `find_program` does) with `args`,
+/// in its own process group with no standard streams, so it outlives the caller.
+pub fn spawn_program(program: &str, args: &[&str]) -> anyhow::Result<()> {
+    let path = find_program(
+        program,
+        std::env::current_exe().ok().as_deref(),
+        std::env::var_os("PATH").as_deref(),
+        Path::is_file,
+    )
+    .with_context(|| format!("{program} is not installed (looked next to this program and on PATH)"))?;
+    let mut child = Command::new(&path)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .with_context(|| format!("Could not run {}", path.display()))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 /// Splits an `Exec` value into program and arguments. Undoes the key-file
 /// escapes (`\s`, `\\`, ...), then double-quote and backslash quoting, drops
 /// the field codes (`%f %F %u %U %i %c %k` and the deprecated ones) and turns
@@ -406,5 +455,33 @@ mod tests {
     fn the_notification_reads_as_sentences_with_markup_escaped() {
         let err = anyhow::anyhow!("No such file").context("Could not run a&b <x>");
         assert_eq!(notification_body(&err), "Could not run a&amp;b &lt;x&gt;. No such file.");
+    }
+
+    #[test]
+    fn the_settings_program_beside_faro_wins_over_path() {
+        let exists = |p: &Path| p == Path::new("/opt/faro/faro-settings") || p == Path::new("/usr/bin/faro-settings");
+        let found = find_program(SETTINGS_PROGRAM, Some(Path::new("/opt/faro/faro")), Some("/usr/bin".as_ref()), exists);
+        assert_eq!(found, Some(PathBuf::from("/opt/faro/faro-settings")));
+    }
+
+    #[test]
+    fn the_settings_program_is_found_on_path_when_not_beside_faro() {
+        let exists = |p: &Path| p == Path::new("/usr/local/bin/faro-settings");
+        let found = find_program(
+            SETTINGS_PROGRAM,
+            Some(Path::new("/opt/faro/faro")),
+            Some("/usr/bin:/usr/local/bin".as_ref()),
+            exists,
+        );
+        assert_eq!(found, Some(PathBuf::from("/usr/local/bin/faro-settings")));
+    }
+
+    #[test]
+    fn a_missing_settings_program_is_none() {
+        assert_eq!(
+            find_program(SETTINGS_PROGRAM, Some(Path::new("/opt/faro/faro")), Some("/usr/bin".as_ref()), |_| false),
+            None
+        );
+        assert_eq!(find_program(SETTINGS_PROGRAM, None, None, |_| true), None);
     }
 }

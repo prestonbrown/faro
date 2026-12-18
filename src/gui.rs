@@ -3,7 +3,7 @@ use std::{fmt::Debug, time::Instant};
 use crate::{
     config_worker::Config,
     draw::{Fill, warped_outline, warped_rounded_rect},
-    gui_state::{Activation, ClosedWindow, FanCard, carousel_card, fan_card, find_match, same_app, stage_focus_offset, Entry, GuiState, Item, LayoutResult, PinnedApp, Section, metrics},
+    gui_state::{Activation, ClosedWindow, FanCard, carousel_card, fan_card, find_match, same_app, stage_focus_offset, Entry, GuiState, Item, LayoutResult, PinnedApp, Section, ToolbarButton, metrics},
     icon_helper::{IconHelper, IconWorker},
     image_resizer::ImageResizer,
     ipc::Style,
@@ -26,6 +26,8 @@ pub enum GuiEvent {
     Launch(String),
     CloseClicked(u32),
     StyleChosen(Style),
+    /// The toolbar's gear: open the settings window.
+    SettingsClicked,
     Dismissed,
 }
 
@@ -624,9 +626,13 @@ fn draw_highlight_glow(painter: &Painter, rect: Rect, radius: f32, palette: Pale
 
 fn draw_toolbar(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, pointer: &mut PointerState) {
     let palette = ctx.palette;
-    for (style, rect) in &layout.computed.toolbar_rects {
-        let response = ui.interact(*rect, Id::new(("style", *style as u8)), Sense::click());
-        let active = *style == layout.computed.style;
+    for (button, rect) in &layout.computed.toolbar_rects {
+        let id = match button {
+            ToolbarButton::Style(style) => Id::new(("style", *style as u8)),
+            ToolbarButton::Settings => Id::new("settings"),
+        };
+        let response = ui.interact(*rect, id, Sense::click());
+        let active = *button == ToolbarButton::Style(layout.computed.style);
         if response.hovered() {
             pointer.pointing = true;
         }
@@ -638,10 +644,29 @@ fn draw_toolbar(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx
         };
         painter.rect(*rect, 7.0, fill, stroke, StrokeKind::Inside);
         let color = if active { palette.accent } else { palette.text_dim };
-        draw_style_glyph(painter, *style, rect.shrink(8.0), color);
-        if response.clicked() && !active {
-            ctx.send(GuiEvent::StyleChosen(*style));
+        match button {
+            ToolbarButton::Style(style) => draw_style_glyph(painter, *style, rect.shrink(8.0), color),
+            ToolbarButton::Settings => draw_gear_glyph(painter, rect.shrink(8.0), color),
         }
+        if response.clicked()
+            && let Some(event) = button.click_event(active)
+        {
+            ctx.send(event);
+        }
+    }
+}
+
+/// A gear: a ring with eight teeth and a hub.
+fn draw_gear_glyph(painter: &Painter, r: Rect, color: Color32) {
+    let stroke = Stroke::new(1.4, color);
+    let center = r.center();
+    let radius = r.width().min(r.height()) / 2.0;
+    painter.circle_stroke(center, radius * 0.62, stroke);
+    painter.circle_stroke(center, radius * 0.24, stroke);
+    for tooth in 0..8 {
+        let a = tooth as f32 * std::f32::consts::FRAC_PI_4;
+        let dir = Vec2::new(a.cos(), a.sin());
+        painter.line_segment([center + dir * radius * 0.62, center + dir * radius], Stroke::new(2.2, color));
     }
 }
 

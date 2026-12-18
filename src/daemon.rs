@@ -318,6 +318,14 @@ impl Daemon {
                                 self.fit_surface(true)?;
                             }
                         }
+                        GuiEvent::SettingsClicked => {
+                            if self.visible {
+                                self.update_visibility(false)?;
+                            }
+                            if let Err(err) = crate::launch::spawn_settings() {
+                                tracing::warn!("Could not open settings: {err:#}");
+                            }
+                        }
                         GuiEvent::Dismissed => {
                             if self.visible {
                                 self.update_visibility(false)?;

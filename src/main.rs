@@ -45,6 +45,9 @@ enum Commands {
     /// Close the switcher without switching windows
     Hide,
 
+    /// Open the settings window (the faro-settings program)
+    Settings,
+
     /// Bind Alt+Tab to Faro and start the daemon at login (the daemon does this
     /// on its first run)
     Bind,
@@ -73,6 +76,12 @@ async fn main() {
                 std::process::exit(1);
             }
             println!("Alt+Tab opens Faro. Faro starts at login.");
+        }
+        Commands::Settings => {
+            if let Err(err) = faro::launch::spawn_settings() {
+                eprintln!("faro settings: {err:#}");
+                std::process::exit(1);
+            }
         }
         Commands::Unbind => {
             if let Err(err) = faro::setup::uninstall() {

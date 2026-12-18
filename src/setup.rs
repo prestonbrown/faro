@@ -127,6 +127,21 @@ fn fresh_file(next: &str, previous: &str) -> String {
     )
 }
 
+/// Whether the shortcuts file points both switcher actions at Faro.
+pub fn is_bound(text: &str) -> bool {
+    let lines: Vec<&str> = text.lines().collect();
+    [NEXT_ACTION, PREVIOUS_ACTION]
+        .iter()
+        .all(|action| classify(find_action(&lines, action).map(|(_, v)| v)) == Existing::Faro)
+}
+
+/// Whether the current user's shortcuts file has Alt+Tab bound to Faro.
+pub fn is_bound_for_user() -> bool {
+    shortcuts_path()
+        .and_then(|path| fs::read_to_string(path).ok())
+        .is_some_and(|text| is_bound(&text))
+}
+
 /// Removes Faro's two entries, so COSMIC's own switcher is used again.
 /// Returns `None` when there is nothing of Faro's to remove.
 pub fn unbind(existing: &str) -> Option<String> {
@@ -291,6 +306,24 @@ mod tests {
             BindResult::Write(s) => s,
             other => panic!("expected a write, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_file_written_by_bind_is_bound_and_unbind_output_is_not() {
+        let bound = written(bind(Some("{\n    Terminal: \"ghostty\",\n}\n"), NEXT, PREV));
+        assert!(is_bound(&bound));
+        assert!(!is_bound(&unbind(&bound).unwrap()));
+    }
+
+    #[test]
+    fn bound_needs_both_actions_pointing_at_faro() {
+        let only_next = "{\n    WindowSwitcher: \"/usr/bin/faro show --next || cosmic-launcher alt-tab\",\n}\n";
+        let other = "{\n    WindowSwitcher: \"rofi\",\n    WindowSwitcherPrevious: \"rofi\",\n}\n";
+        let cosmic = "{\n    WindowSwitcher: \"cosmic-launcher alt-tab\",\n    WindowSwitcherPrevious: \"cosmic-launcher shift-alt-tab\",\n}\n";
+        assert!(!is_bound(only_next));
+        assert!(!is_bound(other));
+        assert!(!is_bound(cosmic));
+        assert!(!is_bound(""));
     }
 
     #[test]

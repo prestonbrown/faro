@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use egui::{ColorImage, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
 
-use crate::{config_worker::Config, ipc::Style, theme::Palette};
+use crate::{config_worker::Config, gui::GuiEvent, ipc::Style, theme::Palette};
 
 /// Thumbnails are kept at this height and scaled down when drawn, so every
 /// style (small grid cards, the large carousel card) uses the same capture.
@@ -422,8 +422,42 @@ pub struct LayoutComputed {
     pub caption_rect: Option<Rect>,
     /// Carousel and fan: the area the cards are drawn in.
     pub stage_rect: Option<Rect>,
-    /// One button per style, top right.
-    pub toolbar_rects: Vec<(Style, Rect)>,
+    /// One button per style, then the settings gear, top right.
+    pub toolbar_rects: Vec<(ToolbarButton, Rect)>,
+}
+
+/// A button in the switcher's top-right toolbar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolbarButton {
+    /// Switches to this layout.
+    Style(Style),
+    /// Opens the settings window.
+    Settings,
+}
+
+impl ToolbarButton {
+    /// Left to right: the layouts, then the gear.
+    pub const ALL: [ToolbarButton; 7] = [
+        ToolbarButton::Style(Style::Grid),
+        ToolbarButton::Style(Style::Icons),
+        ToolbarButton::Style(Style::Strip),
+        ToolbarButton::Style(Style::List),
+        ToolbarButton::Style(Style::Carousel),
+        ToolbarButton::Style(Style::Fan),
+        ToolbarButton::Settings,
+    ];
+}
+
+impl ToolbarButton {
+    /// What clicking the button asks of the daemon. The button of the layout
+    /// already shown does nothing.
+    pub fn click_event(self, active: bool) -> Option<GuiEvent> {
+        match self {
+            ToolbarButton::Style(_) if active => None,
+            ToolbarButton::Style(style) => Some(GuiEvent::StyleChosen(style)),
+            ToolbarButton::Settings => Some(GuiEvent::SettingsClicked),
+        }
+    }
 }
 
 impl Default for LayoutComputed {
@@ -1084,7 +1118,7 @@ impl GuiState {
     }
 
     fn toolbar_width() -> f32 {
-        Style::ALL.len() as f32 * (metrics::TOOLBAR_BUTTON + metrics::TOOLBAR_GAP)
+        ToolbarButton::ALL.len() as f32 * (metrics::TOOLBAR_BUTTON + metrics::TOOLBAR_GAP)
     }
 
     /// Search field (leaving room for the toolbar) and section label across
@@ -1102,7 +1136,7 @@ impl GuiState {
         (search_rect, label, content_top)
     }
 
-    fn toolbar_rects(&self, computed: &LayoutComputed) -> Vec<(Style, Rect)> {
+    fn toolbar_rects(&self, computed: &LayoutComputed) -> Vec<(ToolbarButton, Rect)> {
         let padding = self.layout_params.window_padding as f32;
         let size = metrics::TOOLBAR_BUTTON;
         let y = match computed.search_rect {
@@ -1110,12 +1144,12 @@ impl GuiState {
             None => padding,
         };
         let left = computed.window_width as f32 - padding - Self::toolbar_width() + metrics::TOOLBAR_GAP;
-        Style::ALL
-            .iter()
+        ToolbarButton::ALL
+            .into_iter()
             .enumerate()
-            .map(|(i, style)| {
+            .map(|(i, button)| {
                 let x = left + i as f32 * (size + metrics::TOOLBAR_GAP);
-                (*style, Rect::from_min_size(Pos2::new(x, y), Vec2::splat(size)))
+                (button, Rect::from_min_size(Pos2::new(x, y), Vec2::splat(size)))
             })
             .collect()
     }
@@ -1793,6 +1827,34 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_gear_asks_for_settings_and_a_layout_button_asks_for_its_style() {
+        assert!(matches!(
+            ToolbarButton::Settings.click_event(false),
+            Some(GuiEvent::SettingsClicked)
+        ));
+        // The gear is never "active", so it responds even when the flag is set.
+        assert!(matches!(
+            ToolbarButton::Settings.click_event(true),
+            Some(GuiEvent::SettingsClicked)
+        ));
+        assert!(matches!(
+            ToolbarButton::Style(Style::Fan).click_event(false),
+            Some(GuiEvent::StyleChosen(Style::Fan))
+        ));
+        assert!(ToolbarButton::Style(Style::Fan).click_event(true).is_none());
+    }
+
+    #[test]
+    fn the_toolbar_has_one_button_per_style_then_the_gear() {
+        let buttons: Vec<_> = ToolbarButton::ALL.to_vec();
+        assert_eq!(buttons.len(), Style::ALL.len() + 1);
+        assert_eq!(buttons.last(), Some(&ToolbarButton::Settings));
+        for style in Style::ALL {
+            assert!(buttons.contains(&ToolbarButton::Style(style)));
+        }
+    }
+
     fn check_inside(state: &mut GuiState, style: Style) {
         let layout = state.calculate_layout();
         let window = Rect::from_min_size(
@@ -1802,10 +1864,21 @@ mod tests {
         for rect in layout.computed.item_rects.iter().filter(|r| r.is_positive()) {
             assert!(window.contains_rect(*rect), "{style:?}: {rect:?} outside {window:?}");
         }
+        assert_eq!(
+            layout.computed.toolbar_rects.last().map(|(button, _)| *button),
+            Some(ToolbarButton::Settings),
+            "{style:?}: the gear is the last toolbar button"
+        );
         for (_, rect) in &layout.computed.toolbar_rects {
             assert!(window.contains_rect(*rect), "{style:?}: toolbar {rect:?} outside {window:?}");
             if let Some(search) = layout.computed.search_rect {
                 assert!(!search.intersects(*rect), "{style:?}: toolbar overlaps search");
+            }
+        }
+        let buttons = &layout.computed.toolbar_rects;
+        for (i, (a, ra)) in buttons.iter().enumerate() {
+            for (b, rb) in &buttons[i + 1..] {
+                assert!(!ra.intersects(*rb), "{style:?}: {a:?} overlaps {b:?}");
             }
         }
         for (pos, _) in &layout.computed.section_labels {

@@ -69,7 +69,13 @@ impl Daemon {
         let preview_resizer = ImageResizer::new();
         let renderer: Box<dyn Renderer> = match config_handle.get_config().render_backend {
             RenderBackend::Software => Box::new(SoftwareRenderer::new()),
-            backends => Box::new(WgpuRenderer::new(backends).await?),
+            backends => match WgpuRenderer::new(backends).await {
+                Ok(gpu) => Box::new(gpu),
+                Err(err) => {
+                    tracing::warn!("GPU rendering unavailable, using the software renderer: {err:#}");
+                    Box::new(SoftwareRenderer::new())
+                }
+            },
         };
 
         debug!("Initialized wayland layer client");
@@ -111,16 +117,18 @@ impl Daemon {
 
             let async_fd = AsyncFd::new(read_guard.connection_fd())?;
 
+            // A prepared read blocks every other reader of the connection, including
+            // the GPU driver's swapchain, so every arm but the read releases it first.
             tokio::select! {
                 _ = async_fd.readable() => {
                     drop(async_fd);
-
                     read_guard.read()?;
-
                     self.wayland_client_q
                         .dispatch_pending(&mut self.wayland_client)?;
                 },
                 result = self.wayland_client_rx.recv() => {
+                    drop(async_fd);
+                    drop(read_guard);
                     let event = result.context("wayland client has crashed")?;
                     trace!("received wayland client event {:?}", event);
 
@@ -207,9 +215,13 @@ impl Daemon {
                     }
                 },
                 Some(()) = self.renderer_rx.recv() => {
+                    drop(async_fd);
+                    drop(read_guard);
                     self.paint()?
                 }
                 Some((id, preview_image)) = self.preview_resizer.recv() => {
+                    drop(async_fd);
+                    drop(read_guard);
                     let size = [preview_image.width() as usize, preview_image.height() as usize];
                     if !self.visible || self.gui.item_preview_size(id) == Some(size) {
                         self.pending_previews.remove(&id);
@@ -222,6 +234,8 @@ impl Daemon {
                     }
                 }
                 result = self.ipc_listener.recv() => {
+                    drop(async_fd);
+                    drop(read_guard);
                     let event = result.context("ipc server has crashed")?;
                     tracing::debug!("ipc event: {:?}", event);
 
@@ -246,6 +260,8 @@ impl Daemon {
                     }
                 }
                 result = self.screenshot_timer.wait() => {
+                    drop(async_fd);
+                    drop(read_guard);
                     result.context("screenshot timer has unexpectedly crashed")?;
 
                     if self.visible {
@@ -263,6 +279,8 @@ impl Daemon {
                     }
                 }
                 Some(event) = self.gui.recv() => {
+                    drop(async_fd);
+                    drop(read_guard);
                     match event {
                         GuiEvent::ItemClicked(window_id) => {
                             if self.visible {
@@ -295,6 +313,8 @@ impl Daemon {
                     }
                 }
                 Some(event) = self.config_handle.recv() => {
+                    drop(async_fd);
+                    drop(read_guard);
                     match event {
                         ConfigEvent::Updated => {
                             self.gui.update_from_config(self.config_handle.get_config());

@@ -69,7 +69,7 @@ pub enum RenderBackend {
 
 impl Default for RenderBackend {
     fn default() -> Self {
-        RenderBackend::Software
+        RenderBackend::Default
     }
 }
 
@@ -99,7 +99,8 @@ impl Into<Backends> for RenderBackend {
 #[derive(Default, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// Set to `Software`, `Gl`, or `Vulkan`
+    /// `Default` uses the GPU (Vulkan, else GL) and falls back to `Software`
+    /// when no GPU is usable; `Vulkan`, `Gl` or `Software` force one.
     pub render_backend: RenderBackend,
     /// grid, icons, strip, list, carousel or fan
     pub style: Style,

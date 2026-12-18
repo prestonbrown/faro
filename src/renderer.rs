@@ -50,9 +50,20 @@ struct WgpuSurface {
     surface_config: wgpu::SurfaceConfiguration,
 }
 
+/// One Vulkan/GL surface per Wayland surface: drivers refuse a second one, so a
+/// new size or scale reconfigures the surface that exists.
+#[derive(Default)]
+enum SurfaceSlot {
+    #[default]
+    Empty,
+    /// Creation runs off-thread; the latest requested size is applied when it lands.
+    Creating { width: u32, height: u32 },
+    Ready(WgpuSurface),
+}
+
 pub struct WgpuRenderer {
     state: Arc<WgpuState>,
-    maybe_surface: Arc<Mutex<Option<WgpuSurface>>>,
+    maybe_surface: Arc<Mutex<SurfaceSlot>>,
     egui_renderer: Option<egui_wgpu::Renderer>,
     scale: f32,
 }
@@ -82,6 +93,12 @@ impl WgpuRenderer {
             adapter_info.name,
             adapter_info.backend
         );
+        // A CPU rasterizer (llvmpipe, lavapipe) is slower than the software renderer.
+        anyhow::ensure!(
+            adapter_info.device_type != wgpu::DeviceType::Cpu,
+            "only a CPU adapter ({}) is available",
+            adapter_info.name
+        );
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 required_features: wgpu::Features::default(),
@@ -104,7 +121,7 @@ impl WgpuRenderer {
 
         let renderer = Self {
             state: Arc::new(state),
-            maybe_surface: Arc::new(Mutex::new(None)),
+            maybe_surface: Arc::new(Mutex::new(SurfaceSlot::Empty)),
             egui_renderer: None,
             scale: 1.0,
         };
@@ -176,35 +193,64 @@ impl Renderer for WgpuRenderer {
         let (width, height) = physical_size(width, height, scale);
         tracing::debug!("wgpu surface {width}x{height} px at scale {scale}");
         self.scale = scale;
-        let raw_handles = wayland_client.get_raw_handles()?;
 
+        {
+            let mut slot = self.maybe_surface.lock().unwrap();
+            match &mut *slot {
+                SurfaceSlot::Ready(wgpu_surface) => {
+                    wgpu_surface.surface_config.width = width;
+                    wgpu_surface.surface_config.height = height;
+                    wgpu_surface
+                        .surface
+                        .configure(&self.state.device, &wgpu_surface.surface_config);
+                    let _ = request_paint.send(());
+                    return Ok(());
+                }
+                SurfaceSlot::Creating { width: w, height: h } => {
+                    (*w, *h) = (width, height);
+                    return Ok(());
+                }
+                SurfaceSlot::Empty => *slot = SurfaceSlot::Creating { width, height },
+            }
+        }
+
+        let raw_handles = wayland_client.get_raw_handles()?;
         let state = self.state.clone();
         let maybe_surface = self.maybe_surface.clone();
 
-        // TODO: Fix race condition that is a thing here
         tokio::spawn(async move {
-            let Ok(wgpu_surface) = Self::init_wgpu_surface(&state, raw_handles, width, height)
-            else {
-                tracing::warn!("Critical error: failed to create wgpu surface.");
+            let created = Self::init_wgpu_surface(&state, raw_handles, width, height);
+            let mut slot = maybe_surface.lock().unwrap();
+            let SurfaceSlot::Creating { width, height } = *slot else {
+                // Hidden while the surface was being created.
                 return;
             };
-
-            *maybe_surface.lock().unwrap() = Some(wgpu_surface);
-
-            request_paint.send(()).unwrap();
+            let Ok(mut wgpu_surface) = created else {
+                tracing::warn!("Critical error: failed to create wgpu surface.");
+                *slot = SurfaceSlot::Empty;
+                return;
+            };
+            if (wgpu_surface.surface_config.width, wgpu_surface.surface_config.height) != (width, height) {
+                wgpu_surface.surface_config.width = width;
+                wgpu_surface.surface_config.height = height;
+                wgpu_surface.surface.configure(&state.device, &wgpu_surface.surface_config);
+            }
+            *slot = SurfaceSlot::Ready(wgpu_surface);
+            drop(slot);
+            let _ = request_paint.send(());
         });
         Ok(())
     }
 
     fn destroy_surface(&mut self, _: &mut WaylandClient) -> anyhow::Result<()> {
-        self.maybe_surface.lock().unwrap().take();
+        *self.maybe_surface.lock().unwrap() = SurfaceSlot::Empty;
         Ok(())
     }
 
     fn render(&mut self, _: &mut WaylandClient, gui: &mut Gui) -> anyhow::Result<()> {
         let _span = tracing::trace_span!("Paint").entered();
 
-        let Some(WgpuSurface {
+        let SurfaceSlot::Ready(WgpuSurface {
             surface,
             surface_config,
         }) = &mut *self.maybe_surface.lock().unwrap()
@@ -213,9 +259,11 @@ impl Renderer for WgpuRenderer {
             return Ok(());
         };
 
+        tracing::trace!("acquiring frame");
         let CurrentSurfaceTexture::Success(surface_texture) = surface.get_current_texture() else {
             return Ok(());
         };
+        tracing::trace!("frame acquired");
 
         let view = surface_texture
             .texture
@@ -306,10 +354,10 @@ impl Renderer for WgpuRenderer {
         tracing::trace!("Submitting queue");
         self.state.queue.submit(iter::once(encoder.finish()));
 
-        tracing::trace!("Presenting output");
+        tracing::trace!("presenting");
         surface_texture.present();
 
-        tracing::trace!("Completed");
+        tracing::trace!("presented");
         Ok(())
     }
 }

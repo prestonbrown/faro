@@ -222,7 +222,7 @@ impl WaylandClient {
         // Bind shared memory
         let shm = Shm::bind(&globals, &qh)?;
 
-        // TODO: dynamic resizing
+        // A starting size: the pool grows when a larger buffer is allocated.
         let pool = SlotPool::new(1920 * 1920 * 4, &shm)?;
         let output_state = OutputState::new(&globals, &qh);
         let current_output = output_state.outputs().next().clone();

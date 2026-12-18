@@ -3,6 +3,6 @@ Type=Application
 Name=Faro Settings
 Comment=Settings for the Faro window switcher
 Exec=faro-settings
-Icon=preferences-system-windows
+Icon=io.github.prestonbrown.Faro
 Terminal=false
 NoDisplay=true

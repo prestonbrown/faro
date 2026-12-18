@@ -2,6 +2,7 @@
 Type=Application
 Name=Faro
 Comment=Alt+Tab window switcher
+Icon=io.github.prestonbrown.Faro
 Exec=/usr/bin/faro daemon
 OnlyShowIn=COSMIC;
 NoDisplay=true

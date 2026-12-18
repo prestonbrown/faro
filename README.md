@@ -1,3 +1,5 @@
+<img src="packaging/io.github.prestonbrown.Faro.svg" alt="" width="96" align="right">
+
 # Faro
 
 Faro is an Alt+Tab window switcher for the COSMIC desktop. It shows a live preview of each open window, on every workspace, and has six layouts.

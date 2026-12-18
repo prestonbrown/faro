@@ -157,7 +157,7 @@ icon_size = 20
 thumbnail_height = 130
 ```
 
-Colors and fonts come from your COSMIC theme. `Default` renders on the GPU and switches to software rendering if no GPU is available.
+Colors and fonts come from your COSMIC theme. `Default` renders on the GPU and switches to software rendering if no GPU is available. Theme changes (accent, light or dark) apply to a running switcher without a restart.
 
 ## Requirements
 

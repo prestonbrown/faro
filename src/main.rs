@@ -83,7 +83,7 @@ async fn main() {
             }
         }
         Commands::Settings => {
-            if let Err(err) = faro::launch::spawn_settings() {
+            if let Err(err) = faro::launch::spawn_settings(None) {
                 eprintln!("faro settings: {err:#}");
                 std::process::exit(1);
             }
@@ -131,6 +131,7 @@ async fn main() {
                 Err(err) => {
                     // Non-zero exit lets the Alt+Tab binding fall back to COSMIC's switcher.
                     tracing::warn!("Please check if the faro daemon is running. Error: {}", err);
+                    eprintln!("faro show: could not reach the daemon (is `faro daemon` running?): {err}");
                     std::process::exit(1);
                 }
             }

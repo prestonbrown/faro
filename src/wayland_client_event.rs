@@ -22,6 +22,8 @@ pub enum WaylandClientEvent {
     TopLevelAppIdUpdate(u32, String),
     TopLevelRemoved(u32),
     ScreencopyDone(u32, Buffer, Format),
+    /// The compositor granted the token asked for with `request_activation_token`.
+    ActivationToken(String),
 }
 
 impl WaylandClientEvent {

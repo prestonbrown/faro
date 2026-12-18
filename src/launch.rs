@@ -174,23 +174,36 @@ pub fn find_program(
 }
 
 /// Starts the settings window; see `spawn_program`.
-pub fn spawn_settings() -> anyhow::Result<()> {
-    spawn_program(SETTINGS_PROGRAM, &[])
+pub fn spawn_settings(activation_token: Option<&str>) -> anyhow::Result<()> {
+    let path = find_installed(SETTINGS_PROGRAM)?;
+    spawn_with_env(&path, &[], activation_token)
 }
 
 /// Starts one of Faro's programs (found as `find_program` does) with `args`,
 /// in its own process group with no standard streams, so it outlives the caller.
 pub fn spawn_program(program: &str, args: &[&str]) -> anyhow::Result<()> {
-    let path = find_installed(program)?;
-    spawn_detached(Command::new(&path).args(args))
-        .with_context(|| format!("Could not run {}", path.display()))
+    spawn_with_env(&find_installed(program)?, args, None)
 }
+
+/// Starts `path` detached. `activation_token` becomes `XDG_ACTIVATION_TOKEN`,
+/// which lets the new window (or an already open one) take focus.
+fn spawn_with_env(path: &Path, args: &[&str], activation_token: Option<&str>) -> anyhow::Result<()> {
+    let mut command = Command::new(path);
+    command.args(args);
+    if let Some(token) = activation_token {
+        command.env("XDG_ACTIVATION_TOKEN", token);
+    }
+    spawn_detached(&mut command).with_context(|| format!("Could not run {}", path.display()))
+}
+
+/// How long a short-lived command such as `faro show` may take.
+const RUN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Runs one of Faro's programs to completion and reports a failure with
 /// what it printed to stderr. For short-lived commands such as `faro show`.
 pub fn run_program(program: &str, args: &[&str]) -> anyhow::Result<()> {
     let path = find_installed(program)?;
-    run_to_completion(Command::new(&path).args(args))
+    run_to_completion(Command::new(&path).args(args), RUN_TIMEOUT)
         .with_context(|| format!("{} {} failed", program, args.join(" ")))
 }
 
@@ -204,23 +217,47 @@ fn find_installed(program: &str) -> anyhow::Result<PathBuf> {
     .with_context(|| format!("{program} is not installed (looked next to this program and on PATH)"))
 }
 
-/// Waits for `command`; a non-zero exit becomes an error carrying its stderr.
-fn run_to_completion(command: &mut Command) -> anyhow::Result<()> {
-    let output = command
+/// Waits up to `timeout` for `command`. A non-zero exit becomes an error
+/// carrying its stderr, or its exit code when it printed nothing; a command
+/// still running at the deadline is killed.
+fn run_to_completion(command: &mut Command, timeout: std::time::Duration) -> anyhow::Result<()> {
+    use std::io::Read;
+    let mut child = command
         .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
-        .output()?;
-    if output.status.success() {
+        .spawn()?;
+    let mut stderr = child.stderr.take().context("no stderr pipe")?;
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stderr.read_to_string(&mut text);
+        text
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            anyhow::bail!("timed out after {} s", timeout.as_secs_f32().ceil());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    if status.success() {
         return Ok(());
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let stderr = stderr.trim();
-    if stderr.is_empty() {
-        anyhow::bail!("exited with {}", output.status)
+    let text = reader.join().unwrap_or_default();
+    let text = text.trim();
+    if !text.is_empty() {
+        anyhow::bail!("{text}")
     }
-    anyhow::bail!("{stderr}")
+    match status.code() {
+        Some(code) => anyhow::bail!("exit code {code}"),
+        None => anyhow::bail!("stopped by a signal"),
+    }
 }
 
 /// Splits an `Exec` value into program and arguments. Undoes the key-file
@@ -539,11 +576,46 @@ mod tests {
     }
 
     #[test]
-    fn a_failing_command_reports_what_it_printed() {
-        let err = run_to_completion(Command::new("sh").args(["-c", "echo no daemon >&2; exit 3"])).unwrap_err();
+    fn a_failing_command_reports_what_it_printed_or_its_exit_code() {
+        let wait = std::time::Duration::from_secs(5);
+        let err = run_to_completion(Command::new("sh").args(["-c", "echo no daemon >&2; exit 3"]), wait).unwrap_err();
         assert_eq!(err.to_string(), "no daemon");
-        let err = run_to_completion(Command::new("sh").args(["-c", "exit 4"])).unwrap_err();
-        assert!(err.to_string().contains("exit status: 4"), "{err}");
-        run_to_completion(&mut Command::new("true")).unwrap();
+        let err = run_to_completion(Command::new("sh").args(["-c", "exit 4"]), wait).unwrap_err();
+        assert_eq!(err.to_string(), "exit code 4");
+        run_to_completion(&mut Command::new("true"), wait).unwrap();
+    }
+
+    #[test]
+    fn a_command_that_outlasts_the_timeout_is_killed_and_reported() {
+        let started = std::time::Instant::now();
+        let err = run_to_completion(
+            Command::new("sleep").arg("30"),
+            std::time::Duration::from_millis(200),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("timed out"), "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn the_activation_token_reaches_the_started_program_as_an_environment_variable() {
+        let dir = std::env::temp_dir().join(format!("faro-token-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("token");
+        let script = format!("printf %s \"$XDG_ACTIVATION_TOKEN\" > '{}'", out.display());
+
+        spawn_with_env(Path::new("/bin/sh"), &["-c", &script], Some("tok-123")).unwrap();
+
+        let mut token = String::new();
+        for _ in 0..200 {
+            token = std::fs::read_to_string(&out).unwrap_or_default();
+            if !token.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(token, "tok-123");
     }
 }

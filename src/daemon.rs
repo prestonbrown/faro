@@ -1,4 +1,4 @@
-use std::{collections::HashMap, mem, time::Duration};
+use std::{collections::HashMap, mem, time::{Duration, Instant}};
 
 use anyhow::Context;
 use smithay_client_toolkit::reexports::client::{EventQueue, protocol::wl_shm::Format};
@@ -57,6 +57,45 @@ pub struct Daemon {
     required_modifiers: Vec<Modifier>,
 
     config_handle: ConfigHandle,
+
+    /// The gear was clicked and the daemon is waiting for a focus token.
+    settings_request: SettingsRequest,
+}
+
+/// App id the settings window runs under; the focus token names it.
+const SETTINGS_APP_ID: &str = "io.github.prestonbrown.FaroSettings";
+
+/// How long to wait for the compositor's focus token before opening the
+/// settings window without one.
+const TOKEN_WAIT: Duration = Duration::from_millis(500);
+
+/// Opening the settings window waits briefly for a focus token, so the window
+/// (or one already open behind others) can take focus.
+#[derive(Debug, Default)]
+struct SettingsRequest {
+    deadline: Option<Instant>,
+}
+
+impl SettingsRequest {
+    fn start(&mut self, now: Instant) {
+        self.deadline = Some(now + TOKEN_WAIT);
+    }
+
+    /// The token, when a request is waiting for it.
+    fn token(&mut self, token: String) -> Option<String> {
+        self.deadline.take().map(|_| token)
+    }
+
+    /// Whether the wait is over without a token; true once per request.
+    fn expired(&mut self, now: Instant) -> bool {
+        match self.deadline {
+            Some(deadline) if now >= deadline => {
+                self.deadline = None;
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 impl Daemon {
@@ -108,6 +147,7 @@ impl Daemon {
             screenshot_timer: Timer::new(Duration::from_secs(5)),
             required_modifiers: Self::DEFAULT_REQ_MODIFIER.to_vec(),
             config_handle,
+            settings_request: SettingsRequest::default(),
         };
 
         Daemon::run_loop(&mut daemon).await
@@ -131,7 +171,20 @@ impl Daemon {
 
             // A prepared read blocks every other reader of the connection, including
             // the GPU driver's swapchain, so every arm but the read releases it first.
+            let token_deadline = self.settings_request.deadline;
             tokio::select! {
+                _ = async {
+                    match token_deadline {
+                        Some(deadline) => tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    drop(async_fd);
+                    drop(read_guard);
+                    if self.settings_request.expired(Instant::now()) {
+                        self.open_settings(None)?;
+                    }
+                },
                 _ = async_fd.readable() => {
                     drop(async_fd);
                     read_guard.read()?;
@@ -145,6 +198,11 @@ impl Daemon {
                     trace!("received wayland client event {:?}", event);
 
                     match event {
+                        WaylandClientEvent::ActivationToken(token) => {
+                            if let Some(token) = self.settings_request.token(token) {
+                                self.open_settings(Some(&token))?;
+                            }
+                        }
                         WaylandClientEvent::LayerShellConfigure(configure) => {
                             let (width, height) = configure.new_size;
                             self.width = if width == 0 { self.width } else { width };
@@ -323,11 +381,13 @@ impl Daemon {
                             }
                         }
                         GuiEvent::SettingsClicked => {
-                            if self.visible {
-                                self.update_visibility(false)?;
-                            }
-                            if let Err(err) = crate::launch::spawn_settings() {
-                                tracing::warn!("Could not open settings: {err:#}");
+                            let qh = self.wayland_client_q.handle();
+                            if self.visible
+                                && self.wayland_client.request_activation_token(&qh, SETTINGS_APP_ID)
+                            {
+                                self.settings_request.start(Instant::now());
+                            } else {
+                                self.open_settings(None)?;
                             }
                         }
                         GuiEvent::Dismissed => {
@@ -406,6 +466,17 @@ impl Daemon {
             self.gui.blur().then(|| self.gui.corner_radius()),
         )?;
         self.request_repaint()
+    }
+
+    /// Hides the switcher and opens the settings window.
+    fn open_settings(&mut self, activation_token: Option<&str>) -> anyhow::Result<()> {
+        if self.visible {
+            self.update_visibility(false)?;
+        }
+        if let Err(err) = crate::launch::spawn_settings(activation_token) {
+            tracing::warn!("Could not open settings: {err:#}");
+        }
+        Ok(())
     }
 
     /// Hides the switcher, then switches to the chosen window or starts the
@@ -496,5 +567,33 @@ impl Daemon {
         }
 
         return Ok(());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_token_is_used_only_while_a_settings_request_waits_for_it() {
+        let mut request = SettingsRequest::default();
+        assert_eq!(request.token("late".into()), None);
+
+        request.start(Instant::now());
+        assert_eq!(request.token("tok".into()), Some("tok".into()));
+        assert_eq!(request.token("again".into()), None, "one token per request");
+    }
+
+    #[test]
+    fn a_request_expires_once_after_the_wait_and_not_before() {
+        let mut request = SettingsRequest::default();
+        let start = Instant::now();
+        assert!(!request.expired(start + TOKEN_WAIT * 2), "nothing is waiting");
+
+        request.start(start);
+        assert!(!request.expired(start + TOKEN_WAIT / 2));
+        assert!(request.expired(start + TOKEN_WAIT));
+        assert!(!request.expired(start + TOKEN_WAIT * 2), "expires once");
+        assert_eq!(request.token("late".into()), None, "a late token is dropped");
     }
 }

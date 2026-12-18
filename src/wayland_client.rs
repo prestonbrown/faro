@@ -69,6 +69,10 @@ use wayland_protocols::ext::{
         ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1},
     },
 };
+use wayland_protocols::xdg::activation::v1::client::{
+    xdg_activation_token_v1::{self, XdgActivationTokenV1},
+    xdg_activation_v1::XdgActivationV1,
+};
 use wayland_protocols::wp::{
     fractional_scale::v1::client::{
         wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
@@ -169,6 +173,11 @@ pub struct WaylandClient {
     /// Fractional scaling needs both globals; without either the surface stays at scale 1.
     fractional_scale_manager: Option<WpFractionalScaleManagerV1>,
     viewporter: Option<WpViewporter>,
+    /// Hands out tokens that let a program started from the switcher take focus.
+    activation_manager: Option<XdgActivationV1>,
+    /// Serial of the latest keyboard or pointer input the switcher received,
+    /// which the compositor checks when it is given a token request.
+    input_serial: Option<u32>,
 
     themed_pointer: Option<ThemedPointer>,
     current_cursor: Option<CursorIcon>,
@@ -220,6 +229,7 @@ impl WaylandClient {
             .bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, ())
             .ok();
         let viewporter = globals.bind::<WpViewporter, _, _>(&qh, 1..=1, ()).ok();
+        let activation_manager = globals.bind::<XdgActivationV1, _, _>(&qh, 1..=1, ()).ok();
         let copy_capture_manager = globals
             .bind::<ExtImageCopyCaptureManagerV1, _, _>(&qh, 1..=1, ())
             .context("compositor lacks ext_image_copy_capture_manager_v1")?;
@@ -254,6 +264,8 @@ impl WaylandClient {
             background_effect_manager,
             fractional_scale_manager,
             viewporter,
+            activation_manager,
+            input_serial: None,
 
             themed_pointer: None,
             current_cursor: None,
@@ -483,6 +495,24 @@ impl WaylandClient {
         })
     }
 
+    /// Asks the compositor for a focus token on behalf of the open switcher.
+    /// It arrives as `WaylandClientEvent::ActivationToken`. Returns false when
+    /// no request could be made (no protocol support, or no surface), so the
+    /// caller should go on without one.
+    pub fn request_activation_token(&self, queue_handle: &QueueHandle<Self>, app_id: &str) -> bool {
+        let (Some(manager), Some(surfaces)) = (&self.activation_manager, &self.surfaces) else {
+            return false;
+        };
+        let request = manager.get_activation_token(queue_handle, ());
+        request.set_app_id(app_id.to_owned());
+        request.set_surface(&surfaces.wl_surface);
+        if let (Some(seat), Some(serial)) = (self.seat_state.seats().next(), self.input_serial) {
+            request.set_serial(serial, &seat);
+        }
+        request.commit();
+        true
+    }
+
     pub fn activate_window(&mut self, id: u32) {
         let Some(toplevel) = self.toplevels.get(&id) else {
             return;
@@ -709,10 +739,11 @@ impl KeyboardHandler for WaylandClient {
         _: &QueueHandle<Self>,
         _: &WlKeyboard,
         _: &WlSurface,
-        _: u32,
+        serial: u32,
         _: &[u32],
         _: &[Keysym],
     ) {
+        self.input_serial = Some(serial);
     }
 
     fn leave(
@@ -730,9 +761,10 @@ impl KeyboardHandler for WaylandClient {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &WlKeyboard,
-        _: u32,
+        serial: u32,
         event: KeyEvent,
     ) {
+        self.input_serial = Some(serial);
         if let Ok(event) = WaylandClientEvent::from_wl_key_event(event, true, false, self.modifiers)
         {
             self.wl_tx.send(event).unwrap()
@@ -791,6 +823,11 @@ impl PointerHandler for WaylandClient {
         _: &WlPointer,
         events: &[PointerEvent],
     ) {
+        for event in events {
+            if let PointerEventKind::Press { serial, .. } = event.kind {
+                self.input_serial = Some(serial);
+            }
+        }
         // Set cursor on enter events
         for event in events {
             if matches!(event.kind, PointerEventKind::Enter { .. }) {
@@ -840,6 +877,7 @@ ignore_events!(
     WpFractionalScaleManagerV1,
     WpViewporter,
     WpViewport,
+    XdgActivationV1,
     ExtBackgroundEffectManagerV1,
     ExtBackgroundEffectSurfaceV1,
     ZcosmicToplevelManagerV1,
@@ -1111,5 +1149,23 @@ impl Dispatch<WpFractionalScaleV1, ()> for WaylandClient {
         let scale = scale as f32 / 120.0;
         debug!("preferred fractional scale {scale}");
         let _ = state.wl_tx.send(WaylandClientEvent::ScaleChanged(scale));
+    }
+}
+
+impl Dispatch<XdgActivationTokenV1, ()> for WaylandClient {
+    fn event(
+        state: &mut Self,
+        token: &XdgActivationTokenV1,
+        event: xdg_activation_token_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let xdg_activation_token_v1::Event::Done { token: value } = event else {
+            return;
+        };
+        debug!("activation token granted");
+        token.destroy();
+        let _ = state.wl_tx.send(WaylandClientEvent::ActivationToken(value));
     }
 }

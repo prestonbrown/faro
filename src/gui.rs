@@ -3,7 +3,7 @@ use std::{fmt::Debug, time::Instant};
 use crate::{
     config_worker::Config,
     draw::{Fill, warped_outline, warped_rounded_rect},
-    gui_state::{Activation, ClosedWindow, Entry, GuiState, Item, LayoutResult, PinnedApp, Section, metrics},
+    gui_state::{Activation, ClosedWindow, same_app, Entry, GuiState, Item, LayoutResult, PinnedApp, Section, metrics},
     icon_helper::{IconHelper, IconWorker},
     image_resizer::ImageResizer,
     ipc::Style,
@@ -164,8 +164,9 @@ impl Gui {
         self.state.reset_selected_item();
     }
 
-    pub fn get_selected_item_id(&self) -> Option<u32> {
-        self.state.get_selected_item_id()
+    /// What choosing the selected entry does.
+    pub fn selected_activation(&self) -> Option<Activation> {
+        self.state.selected_activation()
     }
 
     pub fn item_preview_size(&self, id: u32) -> Option<[usize; 2]> {
@@ -1227,7 +1228,7 @@ fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, po
     let secondary = layout.selected_item.and_then(|position| layout.window(position)).map(|item| {
         let siblings = (0..layout.entries.len())
             .filter_map(|position| layout.window(position))
-            .filter(|other| !item.get_app_id().is_empty() && other.get_app_id() == item.get_app_id())
+            .filter(|other| same_app(other.get_app_id(), item.get_app_id()))
             .count();
         let mut line = age_sentence(item.last_active(), ctx.now);
         if siblings > 1 {

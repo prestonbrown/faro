@@ -172,12 +172,12 @@ impl Daemon {
                                !wl_modifiers.shift && self.required_modifiers.contains(&Modifier::Shift) ||
                                !wl_modifiers.logo && self.required_modifiers.contains(&Modifier::Super)
                             {
-                                if self.visible {
+                                if self.visible
+                                    && let Some(activation) = self.gui.selected_activation()
+                                {
+                                    self.activate(activation.into())?;
+                                } else if self.visible {
                                     self.update_visibility(false)?;
-
-                                    if let Some(window_id) = self.gui.get_selected_item_id() {
-                                        self.wayland_client.activate_window(window_id);
-                                    }
                                 }
                             }
                         }
@@ -283,18 +283,9 @@ impl Daemon {
                     drop(async_fd);
                     drop(read_guard);
                     match event {
-                        GuiEvent::ItemClicked(window_id) => {
+                        event @ (GuiEvent::ItemClicked(_) | GuiEvent::Launch(_)) => {
                             if self.visible {
-                                self.update_visibility(false)?;
-                                self.wayland_client.activate_window(window_id);
-                            }
-                        }
-                        GuiEvent::Launch(app_id) => {
-                            if self.visible {
-                                self.update_visibility(false)?;
-                                if let Err(err) = crate::launch::launch_app(&app_id) {
-                                    tracing::warn!("Could not launch {app_id}: {err:#}");
-                                }
+                                self.activate(event)?;
                             }
                         }
                         GuiEvent::CloseClicked(window_id) => {
@@ -348,6 +339,22 @@ impl Daemon {
         self.wayland_client
             .request_paint(&self.wayland_client_q.handle());
 
+        Ok(())
+    }
+
+    /// Hides the switcher, then switches to the chosen window or starts the
+    /// chosen app.
+    fn activate(&mut self, event: GuiEvent) -> anyhow::Result<()> {
+        self.update_visibility(false)?;
+        match event {
+            GuiEvent::ItemClicked(window_id) => self.wayland_client.activate_window(window_id),
+            GuiEvent::Launch(app_id) => {
+                if let Err(err) = crate::launch::launch_app(&app_id) {
+                    tracing::warn!("Could not launch {app_id}: {err:#}");
+                }
+            }
+            _ => {}
+        }
         Ok(())
     }
 

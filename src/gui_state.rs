@@ -111,9 +111,7 @@ impl PinnedApp {
     }
 
     fn matches(&self, query: &str) -> bool {
-        query.is_empty()
-            || self.name.to_lowercase().contains(query)
-            || self.app_id.to_lowercase().contains(query)
+        any_contains(query, [&self.name, &self.app_id])
     }
 }
 
@@ -138,9 +136,11 @@ impl ClosedWindow {
     }
 
     fn matches(&self, query: &str) -> bool {
-        query.is_empty()
-            || self.title.to_lowercase().contains(query)
-            || self.app_id.to_lowercase().contains(query)
+        any_contains(query, [&self.title, &self.app_id])
+    }
+
+    fn is(&self, app_id: &str, title: &str) -> bool {
+        self.app_id == app_id && self.title == title
     }
 }
 
@@ -187,15 +187,27 @@ pub enum Activation {
     Launch(String),
 }
 
-fn same_app(a: &str, b: &str) -> bool {
+/// Whether `query` (already lowercase) is empty or found in any of `fields`.
+fn any_contains<const N: usize>(query: &str, fields: [&str; N]) -> bool {
+    query.is_empty() || fields.iter().any(|field| field.to_lowercase().contains(query))
+}
+
+/// Whether two app ids name the same app. Windows without an app id belong
+/// to no app.
+pub fn same_app(a: &str, b: &str) -> bool {
     !a.is_empty() && a.eq_ignore_ascii_case(b)
+}
+
+/// The app's most recently used open window. Items are kept most recently
+/// used first.
+fn latest_window<'a>(items: &'a [Item], app_id: &str) -> Option<&'a Item> {
+    items.iter().find(|w| same_app(&w.app_id, app_id))
 }
 
 fn activation_for(items: &[Item], pinned: &[PinnedApp], closed: &[ClosedWindow], entry: Entry) -> Activation {
     match entry {
         Entry::Window(index) => Activation::Window(items[index].id),
-        // Items are kept most recently used first.
-        Entry::Pinned(index) => match items.iter().find(|w| same_app(&w.app_id, &pinned[index].app_id)) {
+        Entry::Pinned(index) => match latest_window(items, &pinned[index].app_id) {
             Some(window) => Activation::Window(window.id),
             None => Activation::Launch(pinned[index].app_id.clone()),
         },
@@ -372,7 +384,7 @@ impl LayoutResult<'_> {
 
     /// The pinned app's most recent open window, if it has one.
     pub fn pinned_window(&self, index: usize) -> Option<&Item> {
-        self.items.iter().find(|w| same_app(&w.app_id, &self.pinned[index].app_id))
+        latest_window(self.items, &self.pinned[index].app_id)
     }
 }
 
@@ -514,7 +526,7 @@ impl GuiState {
             (Entry::Window(i), SelectionKey::Window(id)) => self.items[i].id == *id,
             (Entry::Pinned(i), SelectionKey::Pinned(app_id)) => self.pinned[i].app_id == *app_id,
             (Entry::Closed(i), SelectionKey::Closed(app_id, title)) => {
-                self.closed[i].app_id == *app_id && self.closed[i].title == *title
+                self.closed[i].is(app_id, title)
             }
             _ => false,
         })
@@ -583,7 +595,7 @@ impl GuiState {
     fn forget_reopened(&mut self, id: u32) {
         if let Some(item) = self.items.iter().find(|item| item.id == id) {
             self.closed
-                .retain(|c| !(c.app_id == item.app_id && c.title == item.title));
+                .retain(|c| !c.is(&item.app_id, &item.title));
         }
     }
 
@@ -608,7 +620,7 @@ impl GuiState {
                 };
                 state
                     .closed
-                    .retain(|c| !(c.app_id == closed.app_id && c.title == closed.title));
+                    .retain(|c| !c.is(&closed.app_id, &closed.title));
                 state.closed.insert(0, closed);
                 state.closed.truncate(CLOSED_LIMIT);
             }
@@ -804,7 +816,7 @@ impl GuiState {
                 }
             })
             .find(|&index| {
-                matches!(self.entries[index], Entry::Window(i) if self.items[i].app_id == *app_id)
+                matches!(self.entries[index], Entry::Window(i) if same_app(&self.items[i].app_id, app_id))
             });
         if let Some(index) = target {
             self.select_index(index);
@@ -1019,19 +1031,27 @@ impl GuiState {
         let all = sections_of(all_entries);
         let shown = sections_of(shown_entries);
 
-        let mut content_width_max = 0;
-        let mut all_height = 0;
-        for (index, (section, widths)) in all.iter().enumerate() {
-            let (rows, longest) = pack_rows(widths, max_content_width, gap);
-            content_width_max = content_width_max.max(longest);
-            let count = rows.len().max(1) as u32;
-            let rows_height = count * height_of(*section) + (count - 1) * p.items_vertical_gap;
-            all_height += p.section_label_height + rows_height;
-            if index > 0 {
-                all_height += p.items_vertical_gap;
+        // (widest row, total height) of the sections once packed into rows.
+        let measure = |sections: &[(Section, Vec<u32>)]| -> (u32, u32) {
+            let mut widest = 0;
+            let mut height = 0;
+            for (index, (section, widths)) in sections.iter().enumerate() {
+                let (rows, longest) = pack_rows(widths, max_content_width, gap);
+                widest = widest.max(longest);
+                let count = rows.len().max(1) as u32;
+                height += p.section_label_height + count * height_of(*section) + (count - 1) * p.items_vertical_gap;
+                if index > 0 {
+                    height += p.items_vertical_gap;
+                }
             }
-        }
-        let content_width = content_width_max.max(self.min_content_width());
+            (widest, height)
+        };
+        // A filtered or re-ranked list can pack into a wider or taller set of
+        // rows than the full one, so the window grows to hold either.
+        let (all_width, all_height) = measure(&all);
+        let (shown_width, shown_height) = measure(&shown);
+        let all_height = all_height.max(shown_height);
+        let content_width = all_width.max(shown_width).max(self.min_content_width());
         let (search_rect, label, _) = self.header(content_width as f32);
 
         let padding = p.window_padding as f32;
@@ -1045,7 +1065,7 @@ impl GuiState {
             let (rows, _) = pack_rows(widths, max_content_width, gap);
             for row in rows {
                 let row_width: u32 = row.iter().sum::<u32>() + (row.len() as u32).saturating_sub(1) * gap;
-                let mut x = padding + (content_width - row_width) as f32 / 2.0;
+                let mut x = padding + content_width.saturating_sub(row_width) as f32 / 2.0;
                 for width in row {
                     rects.push(Rect::from_min_size(
                         Pos2::new(x, y),
@@ -1416,6 +1436,25 @@ mod tests {
     }
 
     #[test]
+    fn a_reordered_search_result_stays_inside_the_window() {
+        let mut state = state_with(&[("a", "a"), ("b", "b"), ("c", "c")]);
+        state.layout_params.items_horizontal_gap = 0;
+        state.layout_params.min_window_width = 0;
+        let widths = [40, 10, 55];
+        let width_of = |entry: Entry| match entry {
+            Entry::Window(i) => widths[i],
+            _ => 0,
+        };
+        let all = [Entry::Window(0), Entry::Window(1), Entry::Window(2)];
+        // Packs as [40 55] [10]: a 95-wide row, where the full list's widest is 55.
+        let shown = [Entry::Window(0), Entry::Window(2), Entry::Window(1)];
+        let computed = state.rows_layout(&all, &shown, &width_of, &|_| 10, 100);
+        for rect in &computed.item_rects {
+            assert!(rect.min.x >= 0.0 && rect.max.x <= computed.window_width as f32, "{rect:?} in {}", computed.window_width);
+        }
+    }
+
+    #[test]
     fn every_style_keeps_items_and_toolbar_inside_the_window() {
         let windows = many(30);
         for style in Style::ALL {
@@ -1714,13 +1753,13 @@ mod tests {
         state.select_adjacent(true);
         state.select_adjacent(true);
         assert_eq!(state.selected_entry(), Some(Entry::Closed(0)));
-        assert_eq!(state.get_selected_item_id(), None, "Alt release must not act on it");
+        assert_eq!(state.selected_activation(), Some(Activation::Launch("g2".into())));
         state.select_adjacent(false);
         state.select_adjacent(false);
         state.select_adjacent(false);
         state.select_adjacent(false);
         assert_eq!(state.selected_entry(), Some(Entry::Pinned(1)));
-        assert_eq!(state.get_selected_item_id(), None);
+        assert_eq!(state.selected_activation(), Some(Activation::Launch("p".into())));
     }
 
     #[test]
@@ -1951,6 +1990,18 @@ mod tests {
         assert_eq!(state.get_selected_item_id(), Some(4));
         state.select_same_app(false);
         assert_eq!(state.get_selected_item_id(), Some(0));
+    }
+
+    #[test]
+    fn same_app_cycling_ignores_case_and_skips_windows_without_an_app_id() {
+        let mut state = state_with(&[("a", ""), ("b", "Kitty"), ("c", ""), ("d", "kitty")]);
+        state.reset_selected_item();
+        state.select_index(0);
+        state.select_same_app(false);
+        assert_eq!(state.get_selected_item_id(), Some(0));
+        state.select_index(1);
+        state.select_same_app(false);
+        assert_eq!(state.get_selected_item_id(), Some(3));
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::{
 };
 
 use anyhow::Context;
-use smithay_client_toolkit::reexports::client::{EventQueue, protocol::wl_shm::Format};
+use smithay_client_toolkit::reexports::client::EventQueue;
 use tokio::{
     io::unix::AsyncFd,
     sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
@@ -19,7 +19,7 @@ use crate::{
     ipc::{Direction, FaroIpc, IpcCommand, Modifier},
     renderer::{Renderer, SoftwareRenderer, WgpuRenderer},
     timer::Timer,
-    wayland_client::WaylandClient,
+    wayland_client::{WaylandClient, capture_to_rgb},
     wayland_client_event::WaylandClientEvent,
 };
 
@@ -334,19 +334,20 @@ impl Daemon {
                             let _span = tracing::trace_span!("Resize", id=id).entered();
                             tracing::trace!("start");
 
-                            let pixels = self.wayland_client.get_buffer_mut(&buffer, |slice| {
-                                match format {
-                                    Format::Argb8888 | Format::Xrgb8888 =>
-                                        slice.chunks(4).flat_map(|p| [p[2], p[1], p[0]]).collect(),
-                                    Format::Abgr8888 | Format::Xbgr8888 =>
-                                        slice.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect(),
-                                    Format::Bgr888 => slice.to_vec(),
-                                    _ => panic!("unknown format")
-                                }
-                            });
-
-                            let (width, height) = (pixels.len() as u32 / buffer.height() as u32 / 3, buffer.height() as u32);
-                            self.preview_resizer.resize_rgb_pixels(id, (pixels, width), self.gui.calculate_preview_size((width, height)));
+                            let pixels = self
+                                .wayland_client
+                                .get_buffer_mut(&buffer, |slice| capture_to_rgb(format, slice));
+                            if let Some(pixels) = pixels {
+                                let (width, height) =
+                                    (pixels.len() as u32 / buffer.height() as u32 / 3, buffer.height() as u32);
+                                self.preview_resizer.resize_rgb_pixels(
+                                    id,
+                                    (pixels, width),
+                                    self.gui.calculate_preview_size((width, height)),
+                                );
+                            } else {
+                                tracing::warn!("Skipping capture {id}: unsupported pixel format {format:?}");
+                            }
                         }
                     }
                 },

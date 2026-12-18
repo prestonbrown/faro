@@ -112,6 +112,19 @@ fn shm_format_rank(format: Format) -> Option<u8> {
     }
 }
 
+/// Converts a captured buffer to packed RGB, 3 bytes per pixel. `None` for a format
+/// `shm_format_rank` never picks.
+pub fn capture_to_rgb(format: Format, bytes: &[u8]) -> Option<Vec<u8>> {
+    shm_format_rank(format)?;
+    let rgb = match format {
+        // Little-endian words: the bytes in memory run blue, green, red, then alpha or padding.
+        Format::Argb8888 | Format::Xrgb8888 => bytes.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect(),
+        Format::Abgr8888 | Format::Xbgr8888 => bytes.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect(),
+        _ => return None,
+    };
+    Some(rgb)
+}
+
 #[derive(Debug)]
 struct Toplevel {
     ext: ExtForeignToplevelHandleV1,
@@ -1059,5 +1072,43 @@ impl Dispatch<XdgActivationTokenV1, ()> for WaylandClient {
         debug!("activation token granted");
         token.destroy();
         let _ = state.wl_tx.send(WaylandClientEvent::ActivationToken(value));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_pickable_format_converts_to_rgb_channel_order() {
+        // One pixel, bytes as they sit in memory.
+        assert_eq!(
+            capture_to_rgb(Format::Argb8888, &[30, 20, 10, 255]),
+            Some(vec![10, 20, 30])
+        );
+        assert_eq!(
+            capture_to_rgb(Format::Xrgb8888, &[30, 20, 10, 0]),
+            Some(vec![10, 20, 30])
+        );
+        assert_eq!(
+            capture_to_rgb(Format::Abgr8888, &[10, 20, 30, 255]),
+            Some(vec![10, 20, 30])
+        );
+        assert_eq!(
+            capture_to_rgb(Format::Xbgr8888, &[10, 20, 30, 0]),
+            Some(vec![10, 20, 30])
+        );
+    }
+
+    #[test]
+    fn several_pixels_convert_in_order() {
+        let bytes = [3, 2, 1, 0, 6, 5, 4, 0];
+        assert_eq!(capture_to_rgb(Format::Xrgb8888, &bytes), Some(vec![1, 2, 3, 4, 5, 6]));
+    }
+
+    #[test]
+    fn a_format_the_picker_never_chooses_is_skipped() {
+        assert_eq!(capture_to_rgb(Format::Bgr888, &[1, 2, 3]), None);
+        assert_eq!(capture_to_rgb(Format::Rgb565, &[1, 2]), None);
     }
 }

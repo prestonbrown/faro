@@ -22,6 +22,10 @@ use crate::{
 pub struct Daemon {
     height: u32,
     width: u32,
+    /// Logical height of the output the switcher opened on.
+    monitor_height: Option<u32>,
+    /// The switcher's height with nothing filtered out; see `top_for`.
+    full_height: u32,
     renderer: Box<dyn Renderer>,
     wayland_client: WaylandClient,
     wayland_client_q: EventQueue<WaylandClient>,
@@ -84,6 +88,8 @@ impl Daemon {
         let mut daemon = Self {
             height: 400,
             width: 800,
+            monitor_height: None,
+            full_height: 400,
             renderer,
             wayland_client,
             wayland_client_q,
@@ -158,6 +164,9 @@ impl Daemon {
                         }
                         WaylandClientEvent::Egui(events) => {
                             self.gui.handle_events(events);
+                            if self.visible {
+                                self.fit_surface()?;
+                            }
 
                             if self.gui.needs_repaint() {
                                 self.request_repaint()?
@@ -294,15 +303,8 @@ impl Daemon {
                         GuiEvent::StyleChosen(style) => {
                             self.config_handle.set_style(style);
                             self.gui.set_style_override(Some(style));
-                            if self.visible && self.wayland_client.has_surfaces() {
-                                (self.width, self.height) = self.gui.get_window_dimensions();
-                                self.wayland_client.resize_surface(
-                                    &self.wayland_client_q.handle(),
-                                    self.width,
-                                    self.height,
-                                    self.gui.blur().then(|| self.gui.corner_radius()),
-                                )?;
-                                self.request_repaint()?;
+                            if self.visible {
+                                self.fit_surface()?;
                             }
                         }
                         GuiEvent::Dismissed => {
@@ -342,6 +344,33 @@ impl Daemon {
         Ok(())
     }
 
+    /// Where the switcher's top edge goes: where it would be if a window
+    /// `full_height` tall were centered on the output.
+    fn top_for(&self, full_height: u32) -> Option<u32> {
+        self.monitor_height.map(|monitor| monitor.saturating_sub(full_height) / 2)
+    }
+
+    /// Resizes the open switcher when its layout asks for a different size,
+    /// as it does when a search filters entries or the style changes.
+    fn fit_surface(&mut self) -> anyhow::Result<()> {
+        if !self.wayland_client.has_surfaces() {
+            return Ok(());
+        }
+        let (width, height, full_height) = self.gui.get_window_dimensions();
+        if (width, height) == (self.width, self.height) && full_height == self.full_height {
+            return Ok(());
+        }
+        (self.width, self.height, self.full_height) = (width, height, full_height);
+        self.wayland_client.resize_surface(
+            &self.wayland_client_q.handle(),
+            width,
+            height,
+            self.top_for(full_height),
+            self.gui.blur().then(|| self.gui.corner_radius()),
+        )?;
+        self.request_repaint()
+    }
+
     /// Hides the switcher, then switches to the chosen window or starts the
     /// chosen app.
     fn activate(&mut self, event: GuiEvent) -> anyhow::Result<()> {
@@ -369,19 +398,23 @@ impl Daemon {
             tracing::trace!("VISIBILITY CALLED");
             self.gui.reset_selected_item();
 
+            let monitor = self.wayland_client.get_monitor_size();
+            self.monitor_height = monitor.map(|(_, height)| height);
             if self.config_handle.requires_monitor_width()
-                && let Some(monitor_width) = self.wayland_client.get_monitor_width()
+                && let Some((monitor_width, _)) = monitor
             {
                 tracing::trace!("Monitor width: {}", monitor_width);
                 self.gui.set_monitor_width(monitor_width);
             }
-            (self.width, self.height) = self.gui.get_window_dimensions();
+            let (width, height, full_height) = self.gui.get_window_dimensions();
+            (self.width, self.height, self.full_height) = (width, height, full_height);
 
             self.configured = false;
             self.wayland_client.create_surfaces(
                 &self.wayland_client_q.handle(),
                 self.width,
                 self.height,
+                self.top_for(full_height),
                 self.gui.blur().then(|| self.gui.corner_radius()),
             )?;
 

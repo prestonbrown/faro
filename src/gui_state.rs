@@ -313,8 +313,32 @@ pub mod metrics {
     pub const LIST_MAX_ROWS: usize = 16;
     pub const LIST_ICON: f32 = 28.0;
     pub const STAGE_HEIGHT: f32 = 420.0;
-    pub const STAGE_MIN_WIDTH: f32 = 900.0;
+    pub const STAGE_MIN_WIDTH: f32 = 560.0;
     pub const STAGE_MAX_WIDTH: f32 = 1500.0;
+    /// Space left between the outermost card and the stage edge.
+    pub const STAGE_MARGIN: f32 = 24.0;
+    /// Stage cards: header and padding around the thumbnail, and the aspect
+    /// ratio of a typical window.
+    pub const CARD_PAD: f32 = 10.0;
+    pub const TYPICAL_ASPECT: f32 = 1.6;
+    /// Carousel: thumbnail height as a share of the stage height; how far the
+    /// first neighbor and each card after it sit from the center, in card
+    /// widths; how far a neighbor turns away; how many cards show each side.
+    pub const CAROUSEL_HEADER: f32 = 40.0;
+    pub const CAROUSEL_THUMB: f32 = 0.6;
+    pub const CAROUSEL_NEAR: f32 = 0.74;
+    pub const CAROUSEL_BEYOND: f32 = 0.24;
+    pub const CAROUSEL_TURN_DEGREES: f32 = 50.0;
+    pub const CAROUSEL_SIDE_CARDS: usize = 6;
+    /// Fan: thumbnail height and arc radius as shares of the stage height,
+    /// the angle between cards, how much the raised card grows, and how many
+    /// cards show each side.
+    pub const FAN_HEADER: f32 = 38.0;
+    pub const FAN_THUMB: f32 = 0.52;
+    pub const FAN_RADIUS: f32 = 3.0;
+    pub const FAN_STEP_DEGREES: f32 = 6.0;
+    pub const FAN_RAISED_SCALE: f32 = 1.08;
+    pub const FAN_SIDE_CARDS: usize = 7;
     pub const DOCK_CELL: f32 = 68.0;
     pub const DOCK_GAP: f32 = 6.0;
     pub const DOCK_ICON: f32 = 44.0;
@@ -328,7 +352,13 @@ pub mod metrics {
 
 pub struct LayoutComputed {
     pub style: Style,
+    /// Fits what is shown, so it shrinks while a search filters entries out.
     pub window_height: u32,
+    /// The height with nothing filtered out. The window's top edge is placed
+    /// as if it were this tall, so the search field stays put while
+    /// `window_height` changes.
+    pub full_height: u32,
+    /// The same with or without a search, so the search field holds still.
     pub window_width: u32,
     pub search_rect: Option<Rect>,
     /// Where each section's heading goes, top to bottom. Empty when the style
@@ -350,6 +380,7 @@ impl Default for LayoutComputed {
         Self {
             style: Style::Grid,
             window_height: 0,
+            full_height: 0,
             window_width: 0,
             search_rect: None,
             section_labels: Vec::new(),
@@ -358,6 +389,13 @@ impl Default for LayoutComputed {
             stage_rect: None,
             toolbar_rects: Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+impl LayoutComputed {
+    fn clone_sizes(&self) -> (u32, u32, u32) {
+        (self.window_width, self.window_height, self.full_height)
     }
 }
 
@@ -939,6 +977,7 @@ impl GuiState {
             Style::Carousel | Style::Fan => self.layout_stage(),
         };
         computed.style = style;
+        computed.full_height = computed.full_height.max(computed.window_height);
         computed.toolbar_rects = self.toolbar_rects(&computed);
         self.layout_computed = computed;
 
@@ -1050,7 +1089,6 @@ impl GuiState {
         // rows than the full one, so the window grows to hold either.
         let (all_width, all_height) = measure(&all);
         let (shown_width, shown_height) = measure(&shown);
-        let all_height = all_height.max(shown_height);
         let content_width = all_width.max(shown_width).max(self.min_content_width());
         let (search_rect, label, _) = self.header(content_width as f32);
 
@@ -1078,7 +1116,8 @@ impl GuiState {
         }
         LayoutComputed {
             window_width: content_width + p.window_padding * 2,
-            window_height: label.y as u32 + all_height + p.window_padding,
+            window_height: label.y as u32 + shown_height + p.window_padding,
+            full_height: label.y as u32 + all_height + p.window_padding,
             search_rect: Some(search_rect),
             section_labels: labels,
             item_rects: rects,
@@ -1183,10 +1222,10 @@ impl GuiState {
         };
         let span = |lines: &[ListLine]| lines.iter().map(height_of).sum::<f32>();
 
-        // The window is sized for everything, so it holds still while searching.
-        let shown_height = span(&Self::list_lines(&self.entries_for(""))).clamp(metrics::LIST_ROW, max_height);
-
+        let full_height = span(&Self::list_lines(&self.entries_for(""))).clamp(metrics::LIST_ROW, max_height);
         let lines = Self::list_lines(&self.entries);
+        let shown_height = span(&lines).clamp(metrics::LIST_ROW, max_height);
+
         if let Some(selected) = lines.iter().position(|l| *l == ListLine::Row(self.selected_item)) {
             if selected < self.list_scroll {
                 self.list_scroll = selected;
@@ -1225,6 +1264,7 @@ impl GuiState {
         LayoutComputed {
             window_width: (content_width + padding * 2.0) as u32,
             window_height: (top + shown_height + padding) as u32,
+            full_height: (top + full_height + padding) as u32,
             search_rect: Some(search_rect),
             section_labels: labels,
             item_rects: rects,
@@ -1232,12 +1272,24 @@ impl GuiState {
         }
     }
 
-    /// Carousel and fan: a wide stage, a dock of icons under it, then the
-    /// selected window's title.
+    /// The stage width the carousel or fan needs for the open windows: room
+    /// for the widest the group of cards gets as the selection moves along it.
+    fn stage_width(&self) -> f32 {
+        use metrics::*;
+        let style = self.style();
+        let beside = self.items.len().saturating_sub(1);
+        let widest = (0..=beside)
+            .map(|left| stage_extent(style, left as f32) + stage_extent(style, (beside - left) as f32))
+            .fold(0.0, f32::max);
+        let max = (self.content_max_width() as f32).clamp(STAGE_MIN_WIDTH, STAGE_MAX_WIDTH);
+        (widest + 2.0 * STAGE_MARGIN).clamp(STAGE_MIN_WIDTH, max)
+    }
+
+    /// Carousel and fan: a stage sized for the windows, a dock of icons under
+    /// it, then the selected window's title.
     fn layout_stage(&self) -> LayoutComputed {
         let padding = self.layout_params.window_padding as f32;
-        let content_width = (self.content_max_width() as f32)
-            .clamp(metrics::STAGE_MIN_WIDTH, metrics::STAGE_MAX_WIDTH);
+        let content_width = self.stage_width();
         let stage = Rect::from_min_size(
             Pos2::new(padding, padding + metrics::TOOLBAR_BUTTON + 4.0),
             Vec2::new(content_width, metrics::STAGE_HEIGHT),
@@ -1279,6 +1331,36 @@ impl GuiState {
             ..Default::default()
         }
     }
+}
+
+/// How far the carousel's or fan's cards reach to one side of the selected
+/// card's center when `beside` cards (fractional while the selection slides)
+/// sit on that side.
+pub fn stage_extent(style: Style, beside: f32) -> f32 {
+    use metrics::*;
+    let h = STAGE_HEIGHT;
+    if style == Style::Fan {
+        let card = h * FAN_THUMB * TYPICAL_ASPECT + CARD_PAD * 2.0;
+        let angle = (beside.clamp(0.0, FAN_SIDE_CARDS as f32) * FAN_STEP_DEGREES).to_radians();
+        h * FAN_RADIUS * angle.sin() + card * FAN_RAISED_SCALE / 2.0
+    } else {
+        let card = h * CAROUSEL_THUMB * TYPICAL_ASPECT + CARD_PAD * 2.0;
+        let beside = beside.clamp(0.0, CAROUSEL_SIDE_CARDS as f32);
+        let near = beside.min(1.0);
+        let beyond = (beside - 1.0).max(0.0);
+        // The outermost card is turned away, so only part of its width shows.
+        let turned_half = card / 2.0 * CAROUSEL_TURN_DEGREES.to_radians().cos();
+        let edge = card / 2.0 + (turned_half - card / 2.0) * near;
+        (near * CAROUSEL_NEAR + beyond * CAROUSEL_BEYOND) * card + edge
+    }
+}
+
+/// How far right of the stage's center the selected card sits so that the
+/// group of `count` cards is centered, with the selection at `position`.
+pub fn stage_focus_offset(style: Style, count: usize, position: f32) -> f32 {
+    let last = count.saturating_sub(1) as f32;
+    let position = position.clamp(0.0, last);
+    (stage_extent(style, position) - stage_extent(style, last - position)) / 2.0
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1415,23 +1497,26 @@ mod tests {
     }
 
     #[test]
-    fn every_style_keeps_its_size_while_searching() {
+    fn searching_keeps_the_width_and_top_and_shrinks_sectioned_styles() {
         for style in Style::ALL {
             let mut state = state_with_sections(style);
-            let before = {
-                let layout = state.calculate_layout();
-                (layout.computed.window_width, layout.computed.window_height)
-            };
+            let before = state.calculate_layout().computed.clone_sizes();
             state.push_query("a");
             let layout = state.calculate_layout();
-            assert_eq!(
-                (layout.computed.window_width, layout.computed.window_height),
-                before,
-                "{style:?}"
-            );
+            let (width, height, full) = layout.computed.clone_sizes();
+            assert_eq!((width, full), (before.0, before.2), "{style:?}");
+            if style_has_sections(style) {
+                assert!(height < before.1, "{style:?}: {height} not below {}", before.1);
+            } else {
+                assert_eq!(height, before.1, "{style:?}");
+            }
             // Window "a" only; "y"/"Why" and "p" do not contain an "a".
             let shown = layout.computed.item_rects.iter().filter(|r| r.is_positive()).count();
             assert_eq!(shown, 1, "{style:?}");
+            assert!(
+                layout.computed.item_rects.iter().filter(|r| r.is_positive()).all(|r| r.max.y <= height as f32),
+                "{style:?}"
+            );
         }
     }
 
@@ -1451,6 +1536,44 @@ mod tests {
         let computed = state.rows_layout(&all, &shown, &width_of, &|_| 10, 100);
         for rect in &computed.item_rects {
             assert!(rect.min.x >= 0.0 && rect.max.x <= computed.window_width as f32, "{rect:?} in {}", computed.window_width);
+        }
+    }
+
+    #[test]
+    fn carousel_and_fan_grow_with_the_window_count_up_to_a_limit() {
+        for style in [Style::Carousel, Style::Fan] {
+            let width = |count: usize| {
+                let mut state = state_with(&refs(&many(count)));
+                state.set_style_override(Some(style));
+                state.set_monitor_width(3440);
+                state.calculate_layout().computed.window_width
+            };
+            let (one, three, twelve, forty) = (width(1), width(3), width(12), width(40));
+            assert!(one < three && three < twelve, "{style:?}: {one} {three} {twelve}");
+            assert!(three < 1200, "{style:?}: three windows need {three} px");
+            assert_eq!(twelve, forty, "{style:?}: past the cards shown, the width holds");
+        }
+    }
+
+    #[test]
+    fn the_card_group_is_centered_on_the_stage() {
+        for style in [Style::Carousel, Style::Fan] {
+            assert_eq!(stage_focus_offset(style, 1, 0.0), 0.0, "{style:?}");
+            assert_eq!(stage_focus_offset(style, 3, 1.0), 0.0, "{style:?}");
+            let first = stage_focus_offset(style, 3, 0.0);
+            assert!(first < 0.0, "{style:?}: the first card sits left of center");
+            assert_eq!(stage_focus_offset(style, 3, 2.0), -first, "{style:?}");
+            // The group never spills past the stage edges.
+            let mut state = state_with(&refs(&many(3)));
+            state.set_style_override(Some(style));
+            state.set_monitor_width(3440);
+            let half_stage = state.calculate_layout().computed.stage_rect.unwrap().width() / 2.0;
+            for position in [0.0, 0.5, 1.0, 1.5, 2.0] {
+                let offset = stage_focus_offset(style, 3, position);
+                let left = offset - stage_extent(style, position);
+                let right = offset + stage_extent(style, 2.0 - position);
+                assert!(left >= -half_stage && right <= half_stage, "{style:?} at {position}");
+            }
         }
     }
 

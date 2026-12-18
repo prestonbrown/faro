@@ -3,7 +3,7 @@ use std::{fmt::Debug, time::Instant};
 use crate::{
     config_worker::Config,
     draw::{Fill, warped_outline, warped_rounded_rect},
-    gui_state::{Activation, ClosedWindow, same_app, Entry, GuiState, Item, LayoutResult, PinnedApp, Section, metrics},
+    gui_state::{Activation, ClosedWindow, same_app, stage_focus_offset, Entry, GuiState, Item, LayoutResult, PinnedApp, Section, metrics},
     icon_helper::{IconHelper, IconWorker},
     image_resizer::ImageResizer,
     ipc::Style,
@@ -253,9 +253,11 @@ impl Gui {
         self.build_ui(raw_input);
     }
 
-    pub fn get_window_dimensions(&mut self) -> (u32, u32) {
+    /// Window width and height, and the height its top edge is placed for.
+    pub fn get_window_dimensions(&mut self) -> (u32, u32, u32) {
         let layout = self.state.calculate_layout();
-        (layout.computed.window_width, layout.computed.window_height)
+        let c = layout.computed;
+        (c.window_width, c.window_height, c.full_height)
     }
 
     pub fn set_monitor_width(&mut self, width: u32) {
@@ -1077,19 +1079,20 @@ fn stage_target(ui: &Ui, ctx: &DrawCtx, layout: &LayoutResult, pointer: &mut Poi
 fn draw_carousel(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, pointer: &mut PointerState) {
     let Some(stage) = layout.computed.stage_rect else { return };
     let palette = ctx.palette;
-    let header = 40.0;
-    let pad = 10.0;
-    let thumb_height = stage.height() * 0.6;
-    let typical_width = thumb_height * 1.6 + pad * 2.0;
+    let header = metrics::CAROUSEL_HEADER;
+    let pad = metrics::CARD_PAD;
+    let thumb_height = stage.height() * metrics::CAROUSEL_THUMB;
+    let typical_width = thumb_height * metrics::TYPICAL_ASPECT + pad * 2.0;
     let focal = stage.width() * 1.1;
-    let center = pos2(stage.center().x, stage.min.y + stage.height() * 0.43);
     let spread = ease_out_cubic(layout.open_progress);
+    let offset = stage_focus_offset(Style::Carousel, layout.entries.len(), layout.selection_position) * spread;
+    let center = pos2(stage.center().x + offset, stage.min.y + stage.height() * 0.43);
     let stage_painter = painter.with_clip_rect(stage.expand(4.0));
 
     // Far cards first so nearer ones cover them.
     let mut order: Vec<usize> = (0..layout.entries.len()).collect();
     let distance = |position: usize| position as f32 - layout.selection_position;
-    order.retain(|&position| distance(position).abs() < 7.0);
+    order.retain(|&position| distance(position).abs() < metrics::CAROUSEL_SIDE_CARDS as f32 + 1.0);
     order.sort_by(|a, b| distance(*b).abs().partial_cmp(&distance(*a).abs()).unwrap());
 
     for position in order {
@@ -1099,9 +1102,9 @@ fn draw_carousel(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCt
         let beyond = (d.abs() - 1.0).max(0.0);
         let side = d.signum();
         // Neighbors tuck in beside the center card; further ones stack behind them.
-        let x = side * (near * 0.74 * typical_width + beyond * 0.24 * typical_width) * spread;
+        let x = side * (near * metrics::CAROUSEL_NEAR + beyond * metrics::CAROUSEL_BEYOND) * typical_width * spread;
         let z = near * 0.35 * typical_width + beyond * 0.1 * typical_width;
-        let angle = -side * near * 50f32.to_radians();
+        let angle = -side * near * metrics::CAROUSEL_TURN_DEGREES.to_radians();
         let size = stage_card_size(item, thumb_height, header, pad);
         let project = |p: Pos2, mirror: bool| {
             let u = p.x - size.x / 2.0;
@@ -1158,17 +1161,18 @@ fn draw_carousel(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCt
 fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, pointer: &mut PointerState) {
     let Some(stage) = layout.computed.stage_rect else { return };
     let palette = ctx.palette;
-    let header = 38.0;
-    let pad = 10.0;
-    let thumb_height = stage.height() * 0.52;
-    let radius = stage.height() * 3.0;
+    let header = metrics::FAN_HEADER;
+    let pad = metrics::CARD_PAD;
+    let thumb_height = stage.height() * metrics::FAN_THUMB;
+    let radius = stage.height() * metrics::FAN_RADIUS;
     let lift_height = stage.height() * 0.06;
     let card_height = header + thumb_height + pad;
     // The raised card's top sits just under the stage's top edge.
-    let selected_center_y = stage.min.y + 24.0 + card_height * 1.08 / 2.0;
-    let pivot = pos2(stage.center().x, selected_center_y + radius + lift_height);
+    let selected_center_y = stage.min.y + 24.0 + card_height * metrics::FAN_RAISED_SCALE / 2.0;
     let spread = ease_out_cubic(layout.open_progress);
-    let step = 6f32.to_radians();
+    let offset = stage_focus_offset(Style::Fan, layout.entries.len(), layout.selection_position) * spread;
+    let pivot = pos2(stage.center().x + offset, selected_center_y + radius + lift_height);
+    let step = metrics::FAN_STEP_DEGREES.to_radians();
     let stage_painter = painter.with_clip_rect(stage.expand(4.0));
     let selected_app = layout
         .selected_item
@@ -1176,7 +1180,8 @@ fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, po
         .map(|item| item.get_app_id());
 
     let distance = |position: usize| position as f32 - layout.selection_position;
-    let mut order: Vec<usize> = (0..layout.entries.len()).filter(|&p| distance(p).abs() < 8.0).collect();
+    let reach = metrics::FAN_SIDE_CARDS as f32 + 1.0;
+    let mut order: Vec<usize> = (0..layout.entries.len()).filter(|&p| distance(p).abs() < reach).collect();
     order.sort_by(|a, b| distance(*b).abs().partial_cmp(&distance(*a).abs()).unwrap());
 
     for position in order {
@@ -1184,7 +1189,7 @@ fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, po
         let d = distance(position);
         let lift = 1.0 - d.abs().min(1.0);
         let angle = d * step * spread;
-        let scale = 0.92 + 0.16 * lift;
+        let scale = 0.92 + (metrics::FAN_RAISED_SCALE - 0.92) * lift;
         let size = stage_card_size(item, thumb_height, header, pad);
         let arc_radius = radius + lift * lift_height;
         let card_center = pivot + Vec2::new(angle.sin(), -angle.cos()) * arc_radius;

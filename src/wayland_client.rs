@@ -293,6 +293,7 @@ impl WaylandClient {
         queue_handle: &QueueHandle<Self>,
         width: u32,
         height: u32,
+        top: Option<u32>,
         blur_corner_radius: Option<f32>,
     ) -> anyhow::Result<()> {
         let wl_surface = self.compositor_state.create_surface(queue_handle);
@@ -305,13 +306,10 @@ impl WaylandClient {
             None,
         );
 
-        // No anchors: the compositor centers a surface of the requested size.
-        // Anchoring all four edges makes COSMIC stretch it over the whole output.
-        layer_surface.set_anchor(Anchor::empty());
         layer_surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         layer_surface.set_exclusive_zone(-1); // Don't reserve space
         layer_surface.set_size(width, height);
-        layer_surface.set_margin(0, 0, 0, 0);
+        Self::place(&layer_surface, top);
         layer_surface.commit();
 
         let blur = self.make_blur(queue_handle, &wl_surface, width, height, blur_corner_radius)?;
@@ -363,13 +361,30 @@ impl WaylandClient {
         Ok(Some(effect))
     }
 
-    /// Changes the open switcher's size (and its blur region); the compositor
-    /// answers with a configure that re-creates the render surface.
+    /// Centers the surface horizontally. Vertically it sits `top` pixels below
+    /// the output's top edge, or centered when `top` is `None`. Anchoring all
+    /// four edges would make COSMIC stretch it over the whole output.
+    fn place(layer_surface: &LayerSurface, top: Option<u32>) {
+        match top {
+            Some(top) => {
+                layer_surface.set_anchor(Anchor::TOP);
+                layer_surface.set_margin(top as i32, 0, 0, 0);
+            }
+            None => {
+                layer_surface.set_anchor(Anchor::empty());
+                layer_surface.set_margin(0, 0, 0, 0);
+            }
+        }
+    }
+
+    /// Changes the open switcher's size, position and blur region; the
+    /// compositor answers with a configure that re-creates the render surface.
     pub fn resize_surface(
         &mut self,
         queue_handle: &QueueHandle<Self>,
         width: u32,
         height: u32,
+        top: Option<u32>,
         blur_corner_radius: Option<f32>,
     ) -> anyhow::Result<()> {
         let Some(surfaces) = self.surfaces.as_mut() else {
@@ -383,6 +398,7 @@ impl WaylandClient {
         let surfaces = self.surfaces.as_mut().unwrap();
         surfaces.blur = blur;
         surfaces.layer_surface.set_size(width, height);
+        Self::place(&surfaces.layer_surface, top);
         self.set_logical_size(width, height);
         self.surfaces.as_ref().unwrap().layer_surface.commit();
         Ok(())
@@ -530,6 +546,11 @@ impl WaylandClient {
     }
 
     pub fn get_monitor_width(&self) -> Option<u32> {
+        self.get_monitor_size().map(|(width, _)| width)
+    }
+
+    /// The current output's logical size.
+    pub fn get_monitor_size(&self) -> Option<(u32, u32)> {
         let Some(current_output) = &self.current_output else {
             tracing::warn!("No current output??");
             return None;
@@ -540,8 +561,8 @@ impl WaylandClient {
             return None;
         };
 
-        if let Some((output_w, _)) = info.logical_size {
-            (output_w as u32).into()
+        if let Some((output_w, output_h)) = info.logical_size {
+            Some((output_w as u32, output_h as u32))
         } else {
             tracing::warn!("Logical size missing for current output");
             None

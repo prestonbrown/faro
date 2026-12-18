@@ -1,0 +1,248 @@
+//! Starting an application from its `.desktop` file.
+
+use std::{
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+use anyhow::{Context, bail};
+use ini::{Ini, ParseOption};
+
+use crate::icon_helper::IconHelper;
+
+/// Launches the app whose windows report `app_id`.
+pub fn launch_app(app_id: &str) -> anyhow::Result<()> {
+    let entry = IconHelper::desktop_entry_for_app_id(app_id)
+        .with_context(|| format!("no desktop entry for {app_id}"))?;
+    launch_desktop_file(entry.path())
+}
+
+/// Starts the program a desktop file's `Exec` names, detached from Faro:
+/// its own process group, no standard streams, working directory from `Path`.
+pub fn launch_desktop_file(path: &Path) -> anyhow::Result<()> {
+    let command = LaunchCommand::from_file(path)?;
+    let mut child = Command::new(&command.program)
+        .args(&command.args)
+        .current_dir(command.working_dir.as_deref().unwrap_or_else(|| Path::new("/")))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .with_context(|| format!("starting {}", command.program))?;
+    // Reaps the child when it exits so it doesn't linger as a zombie.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+#[derive(Debug, PartialEq)]
+struct LaunchCommand {
+    program: String,
+    args: Vec<String>,
+    working_dir: Option<PathBuf>,
+}
+
+impl LaunchCommand {
+    fn from_file(path: &Path) -> anyhow::Result<Self> {
+        // Exec values carry their own backslash rules, so the file is read unescaped.
+        let ini = Ini::load_from_file_opt(
+            path,
+            ParseOption {
+                enabled_escape: false,
+                ..Default::default()
+            },
+        )
+        .with_context(|| format!("reading {}", path.display()))?;
+        let section = ini
+            .section(Some("Desktop Entry"))
+            .context("no [Desktop Entry] section")?;
+        if section.get("Terminal").is_some_and(|v| v.trim() == "true") {
+            bail!("{} needs a terminal", path.display());
+        }
+        let exec = section.get("Exec").context("no Exec line")?;
+        let mut words = parse_exec(exec).into_iter();
+        let program = words.next().context("empty Exec line")?;
+        Ok(Self {
+            program,
+            args: words.collect(),
+            working_dir: section
+                .get("Path")
+                .filter(|dir| !dir.is_empty())
+                .map(PathBuf::from)
+                .filter(|dir| dir.is_dir()),
+        })
+    }
+}
+
+/// Splits an `Exec` value into program and arguments. Undoes the key-file
+/// escapes (`\s`, `\\`, ...), then double-quote and backslash quoting, drops
+/// the field codes (`%f %F %u %U %i %c %k` and the deprecated ones) and turns
+/// `%%` into `%`. An argument that was only a field code disappears.
+pub fn parse_exec(exec: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    for word in split_words(&unescape_value(exec)) {
+        let (expanded, had_code) = expand_field_codes(&word);
+        if had_code && expanded.is_empty() {
+            continue;
+        }
+        words.push(expanded);
+    }
+    words
+}
+
+/// The key-file string escapes: `\s` space, `\n`, `\t`, `\r`, `\\`.
+fn unescape_value(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('s') => out.push(' '),
+            Some('n') => out.push('\n'),
+            Some('t') => out.push('\t'),
+            Some('r') => out.push('\r'),
+            Some('\\') => out.push('\\'),
+            Some(other) => {
+                out.push('\\');
+                out.push(other);
+            }
+            None => out.push('\\'),
+        }
+    }
+    out
+}
+
+/// Splits on unquoted whitespace. Inside double quotes a backslash escapes
+/// `"`, `` ` ``, `$` and `\`; outside quotes it escapes any character.
+/// Percent signs are kept as they are, for `expand_field_codes`.
+fn split_words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut started = false;
+    let mut in_quotes = false;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match (c, in_quotes) {
+            ('"', _) => {
+                in_quotes = !in_quotes;
+                started = true;
+            }
+            ('\\', true) => match chars.next() {
+                Some(e @ ('"' | '`' | '$' | '\\')) => current.push(e),
+                Some(other) => {
+                    current.push('\\');
+                    current.push(other);
+                }
+                None => current.push('\\'),
+            },
+            ('\\', false) => {
+                if let Some(e) = chars.next() {
+                    current.push(e);
+                }
+                started = true;
+            }
+            (c, false) if c.is_whitespace() => {
+                if started {
+                    words.push(std::mem::take(&mut current));
+                    started = false;
+                }
+            }
+            (c, _) => {
+                current.push(c);
+                started = true;
+            }
+        }
+    }
+    if started {
+        words.push(current);
+    }
+    words
+}
+
+/// Removes field codes from one argument. Returns the text and whether any
+/// code was seen.
+fn expand_field_codes(word: &str) -> (String, bool) {
+    let mut out = String::with_capacity(word.len());
+    let mut had_code = false;
+    let mut chars = word.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('%') => out.push('%'),
+            Some(_) => had_code = true,
+            None => out.push('%'),
+        }
+    }
+    (out, had_code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn words(exec: &str) -> Vec<String> {
+        parse_exec(exec)
+    }
+
+    #[test]
+    fn plain_arguments_split_on_spaces() {
+        assert_eq!(words("gnome-calculator --mode  basic"), ["gnome-calculator", "--mode", "basic"]);
+    }
+
+    #[test]
+    fn field_codes_are_dropped_with_their_argument() {
+        assert_eq!(words("cosmic-files %U"), ["cosmic-files"]);
+        assert_eq!(words("app %f %F %u %i %c %k --flag"), ["app", "--flag"]);
+        assert_eq!(words("app --file=%f"), ["app", "--file="]);
+    }
+
+    #[test]
+    fn double_percent_is_a_literal_percent() {
+        assert_eq!(words("printf 100%% %U"), ["printf", "100%"]);
+    }
+
+    #[test]
+    fn quotes_keep_spaces_together() {
+        assert_eq!(
+            words(r#""/opt/My App/run" --title "two words" x"#),
+            ["/opt/My App/run", "--title", "two words", "x"]
+        );
+    }
+
+    #[test]
+    fn quoted_empty_argument_survives() {
+        assert_eq!(words(r#"app "" last"#), ["app", "", "last"]);
+    }
+
+    #[test]
+    fn backslashes_escape_inside_quotes() {
+        // Exec=app "say \"hi\" \$HOME \\\\ \`x\`" in the file: the key-file layer
+        // halves the backslashes first, the quoting layer then unescapes.
+        assert_eq!(
+            words(r#"app "say \\"hi\\" \\$HOME \\\\ \\`x\\`""#),
+            ["app", r#"say "hi" $HOME \ `x`"#]
+        );
+    }
+
+    #[test]
+    fn escaped_spaces_stay_in_one_argument() {
+        // `\\` in the file is one backslash, which then escapes the space.
+        assert_eq!(words(r"app My\\ File"), ["app", "My File"]);
+        // `\s` is just a space character and still separates arguments.
+        assert_eq!(words(r"app My\sFile"), ["app", "My", "File"]);
+    }
+
+    #[test]
+    fn a_quoted_field_code_is_dropped_too() {
+        assert_eq!(words(r#"app "%U" x"#), ["app", "x"]);
+    }
+}

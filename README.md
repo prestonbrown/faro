@@ -89,6 +89,8 @@ WindowSwitcherPrevious: "/usr/bin/faro show --previous || cosmic-launcher shift-
 | Enter, or releasing Alt | Switch to the selected window |
 | Escape | Close the switcher |
 
+The grid, icons and list layouts can show two more sections besides the open windows. "Pinned" comes first and lists the apps in the `pinned` config option, with a dot on apps that have an open window. "Recently closed" comes last and lists the five most recently closed windows since Faro started, dimmed and with the time they closed. Choosing a pinned app switches to its most recent window, or starts the app if it has none. Choosing a closed window starts its app. Tab, Shift+Tab and releasing Alt only move between open windows; use the arrow keys or the mouse to reach the other two sections. Typing also searches them, after the open windows.
+
 You can also click a window to switch to it. In the grid layout, the × on a thumbnail closes that window.
 
 `faro show --pinned` keeps the switcher open without Alt held down. Use it to open the switcher from a panel button or a script.
@@ -100,6 +102,7 @@ The config file is `~/.config/faro/faro.toml`. These are the defaults:
 ```toml
 style = "grid"              # grid, icons, strip, list, carousel, fan
 render_backend = "Default"  # Default, Vulkan, Gl, Software
+pinned = []                 # app IDs shown in the Pinned section, e.g. ["org.gnome.Calculator"]
 
 [window]
 padding = 18

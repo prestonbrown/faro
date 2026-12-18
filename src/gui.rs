@@ -3,8 +3,8 @@ use std::{fmt::Debug, time::Instant};
 use crate::{
     config_worker::Config,
     draw::{Fill, warped_outline, warped_rounded_rect},
-    gui_state::{GuiState, Item, LayoutResult, metrics},
-    icon_helper::IconWorker,
+    gui_state::{Activation, ClosedWindow, Entry, GuiState, Item, LayoutResult, PinnedApp, Section, metrics},
+    icon_helper::{IconHelper, IconWorker},
     image_resizer::ImageResizer,
     ipc::Style,
     theme::{self, Palette},
@@ -22,9 +22,20 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 pub enum GuiEvent {
     ItemClicked(u32),
+    /// Start the app with this app id from its desktop entry.
+    Launch(String),
     CloseClicked(u32),
     StyleChosen(Style),
     Dismissed,
+}
+
+impl From<Activation> for GuiEvent {
+    fn from(activation: Activation) -> Self {
+        match activation {
+            Activation::Window(id) => GuiEvent::ItemClicked(id),
+            Activation::Launch(app_id) => GuiEvent::Launch(app_id),
+        }
+    }
 }
 
 pub struct Gui {
@@ -80,6 +91,20 @@ impl Gui {
 
     pub fn update_from_config(&mut self, config: &Config) {
         self.state.update_from_config(config);
+        let pinned = config
+            .pinned
+            .iter()
+            .map(|app_id| {
+                if !self.icons.contains_key(app_id) {
+                    self.icon_worker.get_icon(app_id);
+                }
+                let name = IconHelper::desktop_entry_for_app_id(app_id)
+                    .and_then(|entry| entry.name())
+                    .unwrap_or(app_id);
+                PinnedApp::new(app_id, name)
+            })
+            .collect();
+        self.state.set_pinned(pinned);
     }
 
     pub async fn recv(&mut self) -> Option<GuiEvent> {
@@ -198,17 +223,18 @@ impl Gui {
                     ..
                 } => match key {
                     egui::Key::Tab if modifiers.shift => self.state.select_previous_item(),
-                    egui::Key::Tab | egui::Key::ArrowRight => self.state.select_next_item(),
-                    egui::Key::ArrowLeft => self.state.select_previous_item(),
-                    egui::Key::ArrowDown if style == Style::List => self.state.select_next_item(),
-                    egui::Key::ArrowUp if style == Style::List => self.state.select_previous_item(),
+                    egui::Key::Tab => self.state.select_next_item(),
+                    egui::Key::ArrowRight => self.state.select_adjacent(true),
+                    egui::Key::ArrowLeft => self.state.select_adjacent(false),
+                    egui::Key::ArrowDown if style == Style::List => self.state.select_adjacent(true),
+                    egui::Key::ArrowUp if style == Style::List => self.state.select_adjacent(false),
                     egui::Key::ArrowDown => self.state.select_vertical(true),
                     egui::Key::ArrowUp => self.state.select_vertical(false),
                     egui::Key::Backtick => self.state.select_same_app(modifiers.shift),
                     egui::Key::Backspace => self.state.pop_query(),
                     egui::Key::Enter => {
-                        if let Some(id) = self.state.get_selected_item_id() {
-                            self.event_tx.send(GuiEvent::ItemClicked(id)).unwrap();
+                        if let Some(activation) = self.state.selected_activation() {
+                            self.event_tx.send(activation.into()).unwrap();
                         }
                     }
                     egui::Key::Escape => self.event_tx.send(GuiEvent::Dismissed).unwrap(),
@@ -273,13 +299,23 @@ impl Gui {
             if let Some(search) = layout.computed.search_rect {
                 draw_search(&painter, search, layout.query, palette);
             }
-            if let Some(pos) = layout.computed.section_label_pos {
-                let label = match (layout.visible.is_empty(), layout.query.is_empty()) {
-                    (true, _) => "No matching windows",
-                    (false, true) => "Open windows",
-                    (false, false) => "Matching windows",
+            for &(pos, section) in &layout.computed.section_labels {
+                let (label, font, color) = match (section, layout.computed.style) {
+                    (Section::Pinned, Style::List) => ("Pinned", bold(14.0), palette.text_dim),
+                    (Section::Closed, Style::List) => ("Recently closed", bold(14.0), palette.text_dim),
+                    (Section::Windows, Style::List) => ("Open windows", bold(14.0), palette.text_dim),
+                    (Section::Pinned, _) => ("Pinned", bold(17.0), palette.text),
+                    (Section::Closed, _) => ("Recently closed", bold(17.0), palette.text),
+                    (Section::Windows, _) => {
+                        let label = match (layout.entries.is_empty(), layout.query.is_empty()) {
+                            (true, _) => "No matching windows",
+                            (false, true) => "Open windows",
+                            (false, false) => "Matching windows",
+                        };
+                        (label, bold(17.0), palette.text)
+                    }
                 };
-                painter.text(pos, Align2::LEFT_TOP, label, bold(17.0), palette.text);
+                painter.text(pos, Align2::LEFT_TOP, label, font, color);
             }
 
             match layout.computed.style {
@@ -353,6 +389,10 @@ impl DrawCtx<'_> {
     fn icon(&self, item: &Item) -> Option<&TextureHandle> {
         self.icons.get(item.get_app_id())
     }
+
+    fn icon_for(&self, app_id: &str) -> Option<&TextureHandle> {
+        self.icons.get(app_id)
+    }
 }
 
 #[derive(Default)]
@@ -411,10 +451,15 @@ fn age_sentence(last_active: Option<Instant>, now: Instant) -> String {
     let Some(at) = last_active else {
         return "Not used since the switcher started".to_owned();
     };
+    ago_sentence("Used", at, now)
+}
+
+/// "Used 3 minutes ago", "Closed just now".
+fn ago_sentence(verb: &str, at: Instant, now: Instant) -> String {
     let secs = now.saturating_duration_since(at).as_secs();
-    let plural = |n: u64, unit: &str| format!("Used {n} {unit}{} ago", if n == 1 { "" } else { "s" });
+    let plural = |n: u64, unit: &str| format!("{verb} {n} {unit}{} ago", if n == 1 { "" } else { "s" });
     match secs {
-        0..60 => "Used just now".to_owned(),
+        0..60 => format!("{verb} just now"),
         60..3600 => plural(secs / 60, "minute"),
         3600..86400 => plural(secs / 3600, "hour"),
         _ => plural(secs / 86400, "day"),
@@ -425,15 +470,69 @@ fn paint_icon(ui: &Ui, icon: &TextureHandle, rect: Rect) {
     Image::from_texture((icon.id(), rect.size())).paint_at(ui, rect);
 }
 
-/// The item's icon, or a rounded tile with its initial when it has none.
-fn paint_icon_or_initial(ui: &Ui, painter: &Painter, ctx: &DrawCtx, item: &Item, rect: Rect) {
-    if let Some(icon) = ctx.icon(item) {
-        paint_icon(ui, icon, rect);
+/// Icon color for closed windows.
+const DIMMED_ICON: Color32 = Color32::from_gray(120);
+
+/// An app's icon, or a rounded tile with the label's initial when it has
+/// none. `dimmed` fades both.
+fn paint_app_icon(ui: &Ui, painter: &Painter, ctx: &DrawCtx, app_id: &str, label: &str, rect: Rect, dimmed: bool) {
+    if let Some(icon) = ctx.icon_for(app_id) {
+        let tint = if dimmed { DIMMED_ICON } else { Color32::WHITE };
+        Image::from_texture((icon.id(), rect.size())).tint(tint).paint_at(ui, rect);
         return;
     }
-    painter.rect_filled(rect, rect.width() * 0.22, ctx.palette.accent.gamma_multiply(0.35));
-    let initial: String = item.get_title().chars().take(1).flat_map(char::to_uppercase).collect();
-    painter.text(rect.center(), Align2::CENTER_CENTER, initial, bold(rect.height() * 0.5), ctx.palette.text);
+    let fade = if dimmed { 0.5 } else { 1.0 };
+    painter.rect_filled(rect, rect.width() * 0.22, ctx.palette.accent.gamma_multiply(0.35 * fade));
+    let initial: String = label.chars().take(1).flat_map(char::to_uppercase).collect();
+    let color = if dimmed { ctx.palette.text_dim } else { ctx.palette.text };
+    painter.text(rect.center(), Align2::CENTER_CENTER, initial, bold(rect.height() * 0.5), color);
+}
+
+/// The item's icon, or a rounded tile with its initial when it has none.
+fn paint_icon_or_initial(ui: &Ui, painter: &Painter, ctx: &DrawCtx, item: &Item, rect: Rect) {
+    paint_app_icon(ui, painter, ctx, item.get_app_id(), item.get_title(), rect, false);
+}
+
+/// How a pinned app or closed window is drawn, in any layout.
+struct EntryView<'a> {
+    app_id: &'a str,
+    label: &'a str,
+    /// Second line: when it was closed.
+    detail: Option<String>,
+    dimmed: bool,
+    /// A pinned app that has an open window.
+    running: bool,
+}
+
+/// The view of the entry at `position`; `None` for windows.
+fn entry_view<'a>(layout: &'a LayoutResult, ctx: &DrawCtx, position: usize) -> Option<EntryView<'a>> {
+    match *layout.entries.get(position)? {
+        Entry::Window(_) => None,
+        Entry::Pinned(index) => Some(EntryView {
+            app_id: layout.pinned[index].app_id(),
+            label: layout.pinned[index].name(),
+            detail: None,
+            dimmed: false,
+            running: layout.pinned_window(index).is_some(),
+        }),
+        Entry::Closed(index) => {
+            let closed: &ClosedWindow = &layout.closed[index];
+            Some(EntryView {
+                app_id: closed.app_id(),
+                label: closed.title(),
+                detail: Some(ago_sentence("Closed", closed.closed_at(), ctx.now)),
+                dimmed: true,
+                running: false,
+            })
+        }
+    }
+}
+
+/// The small dot marking a pinned app that is running, at an icon's corner.
+fn draw_running_dot(painter: &Painter, icon: Rect, palette: Palette) {
+    let center = icon.right_bottom() + Vec2::new(2.0, 2.0);
+    painter.circle_filled(center, 5.5, palette.panel);
+    painter.circle_filled(center, 3.5, palette.accent);
 }
 
 fn draw_badge(painter: &Painter, center: Pos2, number: usize, palette: Palette) {
@@ -464,11 +563,14 @@ fn draw_search(painter: &Painter, search: Rect, query: &str, palette: Palette) {
     );
 }
 
-/// Registers a click target for a visible item; returns whether it is hovered.
-fn item_target(ui: &Ui, ctx: &DrawCtx, pointer: &mut PointerState, rect: Rect, position: usize, item: &Item) -> bool {
-    let response = ui.interact(rect, Id::new(("item", item.id)), Sense::click());
-    if response.clicked() {
-        ctx.send(GuiEvent::ItemClicked(item.id));
+/// Registers a click target for the entry at `position`; returns whether it
+/// is hovered.
+fn item_target(ui: &Ui, ctx: &DrawCtx, layout: &LayoutResult, pointer: &mut PointerState, rect: Rect, position: usize) -> bool {
+    let response = ui.interact(rect, Id::new(("entry", layout.entries[position])), Sense::click());
+    if response.clicked()
+        && let Some(activation) = layout.activation_at(position)
+    {
+        ctx.send(activation.into());
     }
     if response.hovered() {
         pointer.hovered_item = Some(position);
@@ -602,8 +704,8 @@ fn draw_card(
     let header = Rect::from_min_size(inner.min, Vec2::new(inner.width(), p.header_height as f32));
     let row_y = header.center().y - 2.0;
     let mut x = header.min.x + 2.0;
-    if position < 9 {
-        draw_badge(painter, pos2(x + 10.0, row_y), position + 1, palette);
+    if let Some(number) = layout.number_badge(position) {
+        draw_badge(painter, pos2(x + 10.0, row_y), number, palette);
         x += 28.0;
     }
     let icon_size = p.icon_size as f32;
@@ -650,17 +752,60 @@ fn draw_card(
     }
 }
 
+/// A grid cell for a pinned app or closed window: icon, name and, for closed
+/// windows, when they closed.
+fn draw_compact_cell(ui: &Ui, painter: &Painter, ctx: &DrawCtx, layout: &LayoutResult, rect: Rect, position: usize, hovered: bool) {
+    let Some(view) = entry_view(layout, ctx, position) else { return };
+    let p = layout.params;
+    let palette = ctx.palette;
+    let (fill, stroke) = if layout.selected_item == Some(position) || hovered {
+        (palette.card_hover, Stroke::new(1.0, palette.text_dim.gamma_multiply(0.6)))
+    } else {
+        (palette.card, Stroke::new(1.0, palette.card_border))
+    };
+    painter.rect(rect, p.item_corner_radius, fill, stroke, StrokeKind::Inside);
+
+    let icon = Rect::from_min_size(
+        pos2(rect.min.x + p.item_padding as f32 + 4.0, rect.center().y - metrics::COMPACT_ICON / 2.0),
+        Vec2::splat(metrics::COMPACT_ICON),
+    );
+    paint_app_icon(ui, painter, ctx, view.app_id, view.label, icon, view.dimmed);
+    if view.running {
+        draw_running_dot(painter, icon, palette);
+    }
+    let x = icon.max.x + 12.0;
+    let width = (rect.max.x - x - p.item_padding as f32).max(0.0);
+    let color = if view.dimmed { palette.text_dim } else { palette.text };
+    let title = text_job(view.label, FontId::proportional(15.0), color, width, 1, Align::LEFT);
+    let title_galley = ui.fonts_mut(|fonts| fonts.layout_job(title));
+    match view.detail {
+        Some(detail) => {
+            let job = text_job(&detail, FontId::proportional(13.0), palette.text_dim, width, 1, Align::LEFT);
+            let detail_galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+            let total = title_galley.size().y + 2.0 + detail_galley.size().y;
+            let top = rect.center().y - total / 2.0;
+            painter.galley(pos2(x, top), title_galley.clone(), color);
+            painter.galley(pos2(x, top + title_galley.size().y + 2.0), detail_galley, palette.text_dim);
+        }
+        None => {
+            painter.galley(pos2(x, rect.center().y - title_galley.size().y / 2.0), title_galley, color);
+        }
+    }
+}
+
 fn draw_grid(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, pointer: &mut PointerState) {
     let radius = layout.params.item_corner_radius;
     let highlight = highlight_rect(layout);
     if let Some(rect) = highlight {
         draw_highlight_glow(painter, rect, radius, ctx.palette);
     }
-    for (position, (rect, &index)) in layout.computed.item_rects.iter().zip(layout.visible).enumerate() {
-        let item = &layout.items[index];
+    for (position, rect) in layout.computed.item_rects.iter().enumerate() {
         // The close button inside a card takes the click before the card does.
-        let hovered = item_target(ui, ctx, pointer, *rect, position, item);
-        draw_card(ui, painter, ctx, layout, *rect, position, item, hovered);
+        let hovered = item_target(ui, ctx, layout, pointer, *rect, position);
+        match layout.window(position) {
+            Some(item) => draw_card(ui, painter, ctx, layout, *rect, position, item, hovered),
+            None => draw_compact_cell(ui, painter, ctx, layout, *rect, position, hovered),
+        }
     }
     if let Some(rect) = highlight {
         let stroke = Stroke::new(layout.params.item_stroke as f32, ctx.palette.accent);
@@ -676,29 +821,44 @@ fn draw_cell_highlight(painter: &Painter, layout: &LayoutResult, palette: Palett
 
 fn draw_icons(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, pointer: &mut PointerState) {
     let palette = ctx.palette;
-    for (position, (rect, &index)) in layout.computed.item_rects.iter().zip(layout.visible).enumerate() {
-        let item = &layout.items[index];
-        if item_target(ui, ctx, pointer, *rect, position, item) {
+    for (position, rect) in layout.computed.item_rects.iter().enumerate() {
+        if item_target(ui, ctx, layout, pointer, *rect, position) {
             painter.rect_filled(*rect, 10.0, palette.card_hover);
         }
     }
     draw_cell_highlight(painter, layout, palette, 10.0);
-    for (position, (rect, &index)) in layout.computed.item_rects.iter().zip(layout.visible).enumerate() {
-        let item = &layout.items[index];
+    for (position, rect) in layout.computed.item_rects.iter().enumerate() {
         let icon = Rect::from_center_size(pos2(rect.center().x, rect.min.y + 14.0 + metrics::ICON_CELL_ICON / 2.0), Vec2::splat(metrics::ICON_CELL_ICON));
-        paint_icon_or_initial(ui, painter, ctx, item, icon);
-        if position < 9 {
-            draw_badge(painter, pos2(rect.min.x + 16.0, rect.min.y + 16.0), position + 1, palette);
+        let text_pos = pos2(rect.center().x, icon.max.y + 8.0);
+        let width = rect.width() - 16.0;
+        if let Some(item) = layout.window(position) {
+            paint_icon_or_initial(ui, painter, ctx, item, icon);
+            if let Some(number) = layout.number_badge(position) {
+                draw_badge(painter, pos2(rect.min.x + 16.0, rect.min.y + 16.0), number, palette);
+            }
+            let job = text_job(item.get_title(), FontId::proportional(15.0), palette.text, width, 2, Align::Center);
+            paint_text(ui, painter, text_pos, job);
+        } else if let Some(view) = entry_view(layout, ctx, position) {
+            paint_app_icon(ui, painter, ctx, view.app_id, view.label, icon, view.dimmed);
+            if view.running {
+                draw_running_dot(painter, icon, palette);
+            }
+            let color = if view.dimmed { palette.text_dim } else { palette.text };
+            let rows = if view.detail.is_some() { 1 } else { 2 };
+            let title = text_job(view.label, FontId::proportional(15.0), color, width, rows, Align::Center);
+            let title_rect = paint_text(ui, painter, text_pos, title);
+            if let Some(detail) = view.detail {
+                let job = text_job(&detail, FontId::proportional(13.0), palette.text_dim, width, 1, Align::Center);
+                paint_text(ui, painter, pos2(text_pos.x, title_rect.max.y + 2.0), job);
+            }
         }
-        let job = text_job(item.get_title(), FontId::proportional(15.0), palette.text, rect.width() - 16.0, 2, Align::Center);
-        paint_text(ui, painter, pos2(rect.center().x, icon.max.y + 8.0), job);
     }
 }
 
 fn draw_caption(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, secondary: Option<String>) {
     let Some(caption) = layout.computed.caption_rect else { return };
     let palette = ctx.palette;
-    let selected = layout.selected_item.map(|position| &layout.items[layout.visible[position]]);
+    let selected = layout.selected_item.and_then(|position| layout.window(position));
     let (title, color) = match (layout.query.is_empty(), selected) {
         (false, _) => (format!("Search: {}", layout.query), palette.accent),
         (true, Some(item)) => (item.get_title().to_owned(), palette.text),
@@ -714,18 +874,17 @@ fn draw_caption(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx
 
 fn draw_strip(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, pointer: &mut PointerState) {
     let palette = ctx.palette;
-    for (position, (rect, &index)) in layout.computed.item_rects.iter().zip(layout.visible).enumerate() {
-        let item = &layout.items[index];
-        if item_target(ui, ctx, pointer, *rect, position, item) {
+    for (position, rect) in layout.computed.item_rects.iter().enumerate() {
+        if item_target(ui, ctx, layout, pointer, *rect, position) {
             painter.rect_filled(*rect, 10.0, palette.card_hover);
         }
     }
     draw_cell_highlight(painter, layout, palette, 10.0);
-    for (position, (rect, &index)) in layout.computed.item_rects.iter().zip(layout.visible).enumerate() {
-        let item = &layout.items[index];
+    for (position, rect) in layout.computed.item_rects.iter().enumerate() {
+        let Some(item) = layout.window(position) else { continue };
         paint_icon_or_initial(ui, painter, ctx, item, Rect::from_center_size(rect.center(), Vec2::splat(metrics::STRIP_ICON)));
-        if position < 9 {
-            draw_badge(painter, rect.min + Vec2::splat(14.0), position + 1, palette);
+        if let Some(number) = layout.number_badge(position) {
+            draw_badge(painter, rect.min + Vec2::splat(14.0), number, palette);
         }
     }
     draw_caption(ui, painter, layout, ctx, None);
@@ -733,12 +892,11 @@ fn draw_strip(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, 
 
 fn draw_list(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, pointer: &mut PointerState) {
     let palette = ctx.palette;
-    for (position, (rect, &index)) in layout.computed.item_rects.iter().zip(layout.visible).enumerate() {
+    for (position, rect) in layout.computed.item_rects.iter().enumerate() {
         if !rect.is_positive() {
             continue;
         }
-        let item = &layout.items[index];
-        if item_target(ui, ctx, pointer, *rect, position, item) {
+        if item_target(ui, ctx, layout, pointer, *rect, position) {
             painter.rect_filled(*rect, 8.0, palette.card_hover);
         }
     }
@@ -747,48 +905,57 @@ fn draw_list(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, p
         let bar = Rect::from_min_size(rect.min + Vec2::new(0.0, 8.0), Vec2::new(3.0, rect.height() - 16.0));
         painter.rect_filled(bar, 1.5, palette.accent);
     }
-    for (position, (rect, &index)) in layout.computed.item_rects.iter().zip(layout.visible).enumerate() {
+    for (position, rect) in layout.computed.item_rects.iter().enumerate() {
         if !rect.is_positive() {
             continue;
         }
-        let item = &layout.items[index];
         let icon = Rect::from_center_size(pos2(rect.min.x + 14.0 + metrics::LIST_ICON / 2.0, rect.center().y), Vec2::splat(metrics::LIST_ICON));
-        paint_icon_or_initial(ui, painter, ctx, item, icon);
         let x = icon.max.x + 14.0;
-        let age = age_label(item.last_active(), ctx.now);
         let right = rect.max.x - 14.0;
         let mut title_right = right;
-        if position < 9 {
-            painter.text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, format!("{}", position + 1), bold(14.0), palette.text_dim);
-            title_right -= 24.0;
-        }
-        if !age.is_empty() {
-            let age_rect = painter.text(pos2(title_right, rect.center().y), Align2::RIGHT_CENTER, age, FontId::proportional(14.0), palette.text_dim);
+        let (label, right_text, color) = if let Some(item) = layout.window(position) {
+            paint_icon_or_initial(ui, painter, ctx, item, icon);
+            if let Some(number) = layout.number_badge(position) {
+                painter.text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, format!("{number}"), bold(14.0), palette.text_dim);
+                title_right -= 24.0;
+            }
+            (item.get_title(), age_label(item.last_active(), ctx.now), palette.text)
+        } else if let Some(view) = entry_view(layout, ctx, position) {
+            paint_app_icon(ui, painter, ctx, view.app_id, view.label, icon, view.dimmed);
+            if view.running {
+                draw_running_dot(painter, icon, palette);
+            }
+            let color = if view.dimmed { palette.text_dim } else { palette.text };
+            (view.label, view.detail.unwrap_or_default(), color)
+        } else {
+            continue;
+        };
+        if !right_text.is_empty() {
+            let age_rect = painter.text(pos2(title_right, rect.center().y), Align2::RIGHT_CENTER, right_text, FontId::proportional(14.0), palette.text_dim);
             title_right = age_rect.min.x - 12.0;
         }
-        let job = text_job(item.get_title(), FontId::proportional(16.0), palette.text, (title_right - x).max(0.0), 1, Align::LEFT);
+        let job = text_job(label, FontId::proportional(16.0), color, (title_right - x).max(0.0), 1, Align::LEFT);
         let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-        painter.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, palette.text);
+        painter.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, color);
     }
 }
 
 /// The row of icons under the carousel and fan.
 fn draw_dock(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, pointer: &mut PointerState) {
     let palette = ctx.palette;
-    for (position, (rect, &index)) in layout.computed.item_rects.iter().zip(layout.visible).enumerate() {
+    for (position, rect) in layout.computed.item_rects.iter().enumerate() {
         if !rect.is_positive() {
             continue;
         }
-        let item = &layout.items[index];
-        if item_target(ui, ctx, pointer, *rect, position, item) {
+        if item_target(ui, ctx, layout, pointer, *rect, position) {
             painter.rect_filled(*rect, 10.0, palette.card_hover);
         }
     }
     draw_cell_highlight(painter, layout, palette, 12.0);
-    for (rect, &index) in layout.computed.item_rects.iter().zip(layout.visible) {
-        if rect.is_positive() {
+    for (position, rect) in layout.computed.item_rects.iter().enumerate() {
+        if let (true, Some(item)) = (rect.is_positive(), layout.window(position)) {
             let icon = Rect::from_center_size(rect.center(), Vec2::splat(metrics::DOCK_ICON));
-            paint_icon_or_initial(ui, painter, ctx, &layout.items[index], icon);
+            paint_icon_or_initial(ui, painter, ctx, item, icon);
         }
     }
 }
@@ -901,9 +1068,9 @@ fn depth_tint(distance: f32, fade_from: f32, fade_over: f32) -> Color32 {
 }
 
 /// Registers a click target over a mapped card's bounding box.
-fn stage_target(ui: &Ui, ctx: &DrawCtx, pointer: &mut PointerState, corners: [Pos2; 4], position: usize, item: &Item) {
+fn stage_target(ui: &Ui, ctx: &DrawCtx, layout: &LayoutResult, pointer: &mut PointerState, corners: [Pos2; 4], position: usize) {
     let rect = Rect::from_points(&corners);
-    item_target(ui, ctx, pointer, rect, position, item);
+    item_target(ui, ctx, layout, pointer, rect, position);
 }
 
 fn draw_carousel(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, pointer: &mut PointerState) {
@@ -919,13 +1086,13 @@ fn draw_carousel(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCt
     let stage_painter = painter.with_clip_rect(stage.expand(4.0));
 
     // Far cards first so nearer ones cover them.
-    let mut order: Vec<usize> = (0..layout.visible.len()).collect();
+    let mut order: Vec<usize> = (0..layout.entries.len()).collect();
     let distance = |position: usize| position as f32 - layout.selection_position;
     order.retain(|&position| distance(position).abs() < 7.0);
     order.sort_by(|a, b| distance(*b).abs().partial_cmp(&distance(*a).abs()).unwrap());
 
     for position in order {
-        let item = &layout.items[layout.visible[position]];
+        let Some(item) = layout.window(position) else { continue };
         let d = distance(position);
         let near = d.abs().min(1.0);
         let beyond = (d.abs() - 1.0).max(0.0);
@@ -967,7 +1134,7 @@ fn draw_carousel(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCt
             tint: depth_tint(d, 3.5, 3.0),
             title_angle: flat.then_some(0.0),
             title_scale: 1.0,
-            badge: (position < 9).then_some(position + 1),
+            badge: layout.number_badge(position),
             age: age_label(item.last_active(), ctx.now),
         };
         draw_warped_card(ui, &stage_painter, ctx, &spec, &map);
@@ -977,7 +1144,7 @@ fn draw_carousel(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCt
             stage_painter.add(warped_outline(local, STAGE_RADIUS, &map, stroke));
         }
         let corners = [map(local.left_top()), map(local.right_top()), map(local.right_bottom()), map(local.left_bottom())];
-        stage_target(ui, ctx, pointer, corners, position, item);
+        stage_target(ui, ctx, layout, pointer, corners, position);
     }
 
     draw_dock(ui, &painter, layout, ctx, pointer);
@@ -1004,14 +1171,15 @@ fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, po
     let stage_painter = painter.with_clip_rect(stage.expand(4.0));
     let selected_app = layout
         .selected_item
-        .map(|position| layout.items[layout.visible[position]].get_app_id());
+        .and_then(|position| layout.window(position))
+        .map(|item| item.get_app_id());
 
     let distance = |position: usize| position as f32 - layout.selection_position;
-    let mut order: Vec<usize> = (0..layout.visible.len()).filter(|&p| distance(p).abs() < 8.0).collect();
+    let mut order: Vec<usize> = (0..layout.entries.len()).filter(|&p| distance(p).abs() < 8.0).collect();
     order.sort_by(|a, b| distance(*b).abs().partial_cmp(&distance(*a).abs()).unwrap());
 
     for position in order {
-        let item = &layout.items[layout.visible[position]];
+        let Some(item) = layout.window(position) else { continue };
         let d = distance(position);
         let lift = 1.0 - d.abs().min(1.0);
         let angle = d * step * spread;
@@ -1039,7 +1207,7 @@ fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, po
             tint: card_tint,
             title_angle: Some(angle),
             title_scale: scale,
-            badge: (position < 9).then_some(position + 1),
+            badge: layout.number_badge(position),
             age: age_label(item.last_active(), ctx.now),
         };
         draw_warped_card(ui, &stage_painter, ctx, &spec, &map);
@@ -1052,16 +1220,14 @@ fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, po
             stage_painter.add(warped_outline(local, STAGE_RADIUS, &map, stroke));
         }
         let corners = [map(local.left_top()), map(local.right_top()), map(local.right_bottom()), map(local.left_bottom())];
-        stage_target(ui, ctx, pointer, corners, position, item);
+        stage_target(ui, ctx, layout, pointer, corners, position);
     }
 
     draw_dock(ui, &painter, layout, ctx, pointer);
-    let secondary = layout.selected_item.map(|position| {
-        let item = &layout.items[layout.visible[position]];
-        let siblings = layout
-            .visible
-            .iter()
-            .filter(|&&i| !item.get_app_id().is_empty() && layout.items[i].get_app_id() == item.get_app_id())
+    let secondary = layout.selected_item.and_then(|position| layout.window(position)).map(|item| {
+        let siblings = (0..layout.entries.len())
+            .filter_map(|position| layout.window(position))
+            .filter(|other| !item.get_app_id().is_empty() && other.get_app_id() == item.get_app_id())
             .count();
         let mut line = age_sentence(item.last_active(), ctx.now);
         if siblings > 1 {
@@ -1089,6 +1255,9 @@ mod tests {
         assert_eq!(age_label(ago(190_000), now), "2d");
         assert_eq!(age_sentence(ago(60), now), "Used 1 minute ago");
         assert_eq!(age_sentence(ago(7300), now), "Used 2 hours ago");
+        assert_eq!(ago_sentence("Closed", now - Duration::from_secs(5), now), "Closed just now");
+        assert_eq!(ago_sentence("Closed", now - Duration::from_secs(180), now), "Closed 3 minutes ago");
+        assert_eq!(ago_sentence("Closed", now - Duration::from_secs(90_000), now), "Closed 1 day ago");
     }
 
     #[test]

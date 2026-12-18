@@ -106,6 +106,9 @@ pub struct Config {
     pub style: Style,
     pub window: WindowConfig,
     pub item: ItemConfig,
+    /// App ids shown in the "Pinned" section of the grid, icons and list
+    /// layouts, in this order.
+    pub pinned: Vec<String>,
 }
 
 pub enum ConfigEvent {

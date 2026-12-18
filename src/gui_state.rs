@@ -84,6 +84,122 @@ impl Item {
     }
 }
 
+/// How many closed windows are remembered.
+const CLOSED_LIMIT: usize = 5;
+
+/// An app listed in the config's `pinned` array.
+pub struct PinnedApp {
+    app_id: String,
+    name: String,
+}
+
+impl PinnedApp {
+    /// `name` is what is shown; pass the app id when the app has no better one.
+    pub fn new(app_id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            app_id: app_id.into(),
+            name: name.into(),
+        }
+    }
+
+    pub fn app_id(&self) -> &str {
+        &self.app_id
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn matches(&self, query: &str) -> bool {
+        query.is_empty()
+            || self.name.to_lowercase().contains(query)
+            || self.app_id.to_lowercase().contains(query)
+    }
+}
+
+/// A window that was closed while the daemon was running.
+pub struct ClosedWindow {
+    app_id: String,
+    title: String,
+    closed_at: Instant,
+}
+
+impl ClosedWindow {
+    pub fn app_id(&self) -> &str {
+        &self.app_id
+    }
+
+    pub fn closed_at(&self) -> Instant {
+        self.closed_at
+    }
+
+    pub fn title(&self) -> &str {
+        if self.title.is_empty() { &self.app_id } else { &self.title }
+    }
+
+    fn matches(&self, query: &str) -> bool {
+        query.is_empty()
+            || self.title.to_lowercase().contains(query)
+            || self.app_id.to_lowercase().contains(query)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Section {
+    Pinned,
+    Windows,
+    Closed,
+}
+
+/// One selectable thing on screen. The index is into the state's items,
+/// pinned apps or closed windows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Entry {
+    Pinned(usize),
+    Window(usize),
+    Closed(usize),
+}
+
+impl Entry {
+    pub fn section(self) -> Section {
+        match self {
+            Entry::Pinned(_) => Section::Pinned,
+            Entry::Window(_) => Section::Windows,
+            Entry::Closed(_) => Section::Closed,
+        }
+    }
+}
+
+/// What choosing an entry does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Activation {
+    /// Switch to this window.
+    Window(u32),
+    /// Start this app from its desktop entry.
+    Launch(String),
+}
+
+fn same_app(a: &str, b: &str) -> bool {
+    !a.is_empty() && a.eq_ignore_ascii_case(b)
+}
+
+fn activation_for(items: &[Item], pinned: &[PinnedApp], closed: &[ClosedWindow], entry: Entry) -> Activation {
+    match entry {
+        Entry::Window(index) => Activation::Window(items[index].id),
+        // Items are kept most recently used first.
+        Entry::Pinned(index) => match items.iter().find(|w| same_app(&w.app_id, &pinned[index].app_id)) {
+            Some(window) => Activation::Window(window.id),
+            None => Activation::Launch(pinned[index].app_id.clone()),
+        },
+        Entry::Closed(index) => Activation::Launch(closed[index].app_id.clone()),
+    }
+}
+
+/// Whether the style lists pinned apps and closed windows besides windows.
+fn style_has_sections(style: Style) -> bool {
+    matches!(style, Style::Grid | Style::Icons | Style::List)
+}
+
 trait ItemVecExt {
     fn with_id(&mut self, id: u32, f: impl FnOnce(&mut Item));
 }
@@ -184,6 +300,10 @@ pub mod metrics {
     pub const DOCK_ICON: f32 = 44.0;
     pub const TOOLBAR_BUTTON: f32 = 30.0;
     pub const TOOLBAR_GAP: f32 = 4.0;
+    /// Pinned and closed entries in the grid: icon, name, one line of detail.
+    pub const COMPACT_CELL: [f32; 2] = [230.0, 60.0];
+    pub const COMPACT_ICON: f32 = 32.0;
+    pub const LIST_HEADING: f32 = 28.0;
 }
 
 pub struct LayoutComputed {
@@ -191,7 +311,9 @@ pub struct LayoutComputed {
     pub window_height: u32,
     pub window_width: u32,
     pub search_rect: Option<Rect>,
-    pub section_label_pos: Option<Pos2>,
+    /// Where each section's heading goes, top to bottom. Empty when the style
+    /// has no headings.
+    pub section_labels: Vec<(Pos2, Section)>,
     /// One rect per visible item, in `LayoutResult::visible` order. Items
     /// scrolled out of view are `Rect::NOTHING`.
     pub item_rects: Vec<Rect>,
@@ -210,7 +332,7 @@ impl Default for LayoutComputed {
             window_height: 0,
             window_width: 0,
             search_rect: None,
-            section_label_pos: None,
+            section_labels: Vec::new(),
             item_rects: Vec::new(),
             caption_rect: None,
             stage_rect: None,
@@ -219,14 +341,43 @@ impl Default for LayoutComputed {
     }
 }
 
+impl LayoutResult<'_> {
+    /// The window at `position`, if that entry is a window.
+    pub fn window(&self, position: usize) -> Option<&Item> {
+        match self.entries.get(position)? {
+            Entry::Window(index) => Some(&self.items[*index]),
+            _ => None,
+        }
+    }
+
+    /// The 1-9 badge of the window at `position`: its place among the windows.
+    pub fn number_badge(&self, position: usize) -> Option<usize> {
+        self.window(position)?;
+        let number = self.entries[..position].iter().filter(|e| matches!(e, Entry::Window(_))).count() + 1;
+        (number <= 9).then_some(number)
+    }
+
+    pub fn activation_at(&self, position: usize) -> Option<Activation> {
+        let entry = *self.entries.get(position)?;
+        Some(activation_for(self.items, self.pinned, self.closed, entry))
+    }
+
+    /// The pinned app's most recent open window, if it has one.
+    pub fn pinned_window(&self, index: usize) -> Option<&Item> {
+        self.items.iter().find(|w| same_app(&w.app_id, &self.pinned[index].app_id))
+    }
+}
+
 pub struct LayoutResult<'a> {
     pub items: &'a [Item],
-    /// Indices into `items` of the windows matching the query, in display order.
-    pub visible: &'a [usize],
+    /// What is shown, in display order. Strip, carousel and fan hold windows only.
+    pub entries: &'a [Entry],
+    pub pinned: &'a [PinnedApp],
+    pub closed: &'a [ClosedWindow],
     pub query: &'a str,
-    /// Index into `visible`.
+    /// Index into `entries`.
     pub selected_item: Option<usize>,
-    /// The selection's animated position, in `visible` index units.
+    /// The selection's animated position, in `entries` index units.
     pub selection_position: f32,
     /// 0 when the switcher has just opened, 1 once its opening animation is done.
     pub open_progress: f32,
@@ -239,8 +390,11 @@ pub struct LayoutResult<'a> {
 pub struct GuiState {
     items: Vec<Item>,
     query: String,
-    visible: Vec<usize>,
-    /// Index into `visible`.
+    entries: Vec<Entry>,
+    pinned: Vec<PinnedApp>,
+    /// Newest first.
+    closed: Vec<ClosedWindow>,
+    /// Index into `entries`.
     selected_item: usize,
     hovered_item: Option<usize>,
     needs_repaint: bool,
@@ -264,8 +418,38 @@ pub fn approach(current: f32, target: f32, dt: f32) -> f32 {
 
 impl GuiState {
     pub fn update_from_config(&mut self, config: &Config) {
+        let selected = self.selected_entry();
         self.layout_params.update_from_config(config);
+        self.refresh_visible();
+        self.restore_selection(selected);
         self.needs_repaint = true;
+    }
+
+    /// Replaces the pinned apps shown in the grid, icons and list layouts.
+    pub fn set_pinned(&mut self, pinned: Vec<PinnedApp>) {
+        self.pinned = pinned;
+        self.refresh_visible();
+    }
+
+    pub fn pinned(&self) -> &[PinnedApp] {
+        &self.pinned
+    }
+
+    /// The most recently closed windows, newest first.
+    pub fn closed(&self) -> &[ClosedWindow] {
+        &self.closed
+    }
+
+    /// What the selection currently points at.
+    pub fn selected_entry(&self) -> Option<Entry> {
+        self.entries.get(self.selected_item).copied()
+    }
+
+    fn restore_selection(&mut self, entry: Option<Entry>) {
+        if let Some(index) = entry.and_then(|e| self.entries.iter().position(|&x| x == e)) {
+            self.selected_item = index;
+            self.selection_position = index as f32;
+        }
     }
 
     pub fn style(&self) -> Style {
@@ -273,20 +457,51 @@ impl GuiState {
     }
 
     pub fn set_style_override(&mut self, style: Option<Style>) {
+        let selected = self.selected_entry();
         self.style_override = style;
+        self.refresh_visible();
+        self.restore_selection(selected);
         self.needs_repaint = true;
+    }
+
+    /// What `query` (already lowercase) shows in the current style, in display
+    /// order. Without a query the pinned apps come first; with one, matches
+    /// rank open windows, then pinned apps, then closed windows.
+    fn entries_for(&self, query: &str) -> Vec<Entry> {
+        let mut ranked: Vec<(u8, usize)> = (0..self.items.len())
+            .filter_map(|i| Some((self.items[i].match_rank(query)?, i)))
+            .collect();
+        // Stable sort: within a rank the most-recently-used order stays.
+        ranked.sort_by_key(|&(rank, _)| rank);
+        let windows = ranked.into_iter().map(|(_, i)| Entry::Window(i));
+        if !style_has_sections(self.style()) {
+            return windows.collect();
+        }
+        let pinned = (0..self.pinned.len())
+            .filter(|&i| self.pinned[i].matches(query))
+            .map(Entry::Pinned);
+        let closed = (0..self.closed.len())
+            .filter(|&i| self.closed[i].matches(query))
+            .map(Entry::Closed);
+        if query.is_empty() {
+            pinned.chain(windows).chain(closed).collect()
+        } else {
+            windows.chain(pinned).chain(closed).collect()
+        }
     }
 
     fn refresh_visible(&mut self) {
         let query = self.query.to_lowercase();
-        let mut ranked: Vec<(u8, usize)> = (0..self.items.len())
-            .filter_map(|index| Some((self.items[index].match_rank(&query)?, index)))
-            .collect();
-        // Stable sort: within a rank the most-recently-used order stays.
-        ranked.sort_by_key(|&(rank, _)| rank);
-        self.visible = ranked.into_iter().map(|(_, index)| index).collect();
-        self.selected_item = self.selected_item.min(self.visible.len().saturating_sub(1));
+        self.entries = self.entries_for(&query);
+        self.selected_item = self.selected_item.min(self.entries.len().saturating_sub(1));
         self.needs_repaint = true;
+    }
+
+    /// Positions in `entries` of the windows, in display order.
+    fn window_positions(&self) -> Vec<usize> {
+        (0..self.entries.len())
+            .filter(|&i| matches!(self.entries[i], Entry::Window(_)))
+            .collect()
     }
 
     pub fn add_item(&mut self, id: u32) {
@@ -296,12 +511,22 @@ impl GuiState {
 
     pub fn update_item_title(&mut self, id: u32, new_title: String) {
         self.items.with_id(id, |item| item.title = new_title);
+        self.forget_reopened(id);
         self.refresh_visible();
     }
 
     pub fn update_item_app_id(&mut self, id: u32, new_app_id: String) {
         self.items.with_id(id, |item| item.app_id = new_app_id);
+        self.forget_reopened(id);
         self.refresh_visible();
+    }
+
+    /// Drops the closed entry a window has just reopened.
+    fn forget_reopened(&mut self, id: u32) {
+        if let Some(item) = self.items.iter().find(|item| item.id == id) {
+            self.closed
+                .retain(|c| !(c.app_id == item.app_id && c.title == item.title));
+        }
     }
 
     /// Moves a window to the front of the most-recently-used order.
@@ -314,6 +539,19 @@ impl GuiState {
     }
 
     pub fn remove_item(&mut self, id: u32) {
+        if let Some(item) = self.items.iter().find(|item| item.id == id)
+            && !item.app_id.is_empty()
+        {
+            let closed = ClosedWindow {
+                app_id: item.app_id.clone(),
+                title: item.title.clone(),
+                closed_at: Instant::now(),
+            };
+            self.closed
+                .retain(|c| !(c.app_id == closed.app_id && c.title == closed.title));
+            self.closed.insert(0, closed);
+            self.closed.truncate(CLOSED_LIMIT);
+        }
         self.items.retain(|item| item.id != id);
         self.refresh_visible();
     }
@@ -371,7 +609,11 @@ impl GuiState {
     pub fn reset_selected_item(&mut self) {
         self.query.clear();
         self.refresh_visible();
-        self.selected_item = self.visible.len().min(2).saturating_sub(1);
+        let windows = self.window_positions();
+        self.selected_item = windows
+            .get(windows.len().min(2).saturating_sub(1))
+            .copied()
+            .unwrap_or(0);
         self.selection_position = self.selected_item as f32;
         self.list_scroll = 0;
         self.hovered_item = None;
@@ -380,16 +622,34 @@ impl GuiState {
         self.needs_repaint = true;
     }
 
+    /// The selected window; `None` when the selection is a pinned app or a
+    /// closed window.
     pub fn get_selected_item_id(&self) -> Option<u32> {
-        self.visible
-            .get(self.selected_item)
-            .map(|&index| self.items[index].id)
+        match self.selected_entry()? {
+            Entry::Window(index) => Some(self.items[index].id),
+            _ => None,
+        }
+    }
+
+    /// What choosing the selected entry does.
+    pub fn selected_activation(&self) -> Option<Activation> {
+        self.activation_at(self.selected_item)
+    }
+
+    /// What choosing the entry at `position` does.
+    pub fn activation_at(&self, position: usize) -> Option<Activation> {
+        let entry = *self.entries.get(position)?;
+        Some(activation_for(&self.items, &self.pinned, &self.closed, entry))
     }
 
     /// The window shown with number badge `number` (1-based), if any.
     pub fn get_numbered_item_id(&self, number: usize) -> Option<u32> {
-        let index = number.checked_sub(1)?;
-        self.visible.get(index).map(|&index| self.items[index].id)
+        let ordinal = number.checked_sub(1)?;
+        let position = *self.window_positions().get(ordinal)?;
+        match self.entries[position] {
+            Entry::Window(index) => Some(self.items[index].id),
+            _ => None,
+        }
     }
 
     pub fn query(&self) -> &str {
@@ -398,18 +658,24 @@ impl GuiState {
 
     pub fn push_query(&mut self, text: &str) {
         self.query.extend(text.chars().filter(|c| !c.is_control()));
-        self.select_index(0);
         self.refresh_visible();
+        self.select_first_window();
     }
 
     pub fn pop_query(&mut self) {
         if self.query.pop().is_some() {
-            self.select_index(0);
             self.refresh_visible();
+            self.select_first_window();
         }
     }
 
-    /// Selects a visible index. Grid-like styles jump instead of sliding the
+    /// The best match: the first window, else the first entry.
+    fn select_first_window(&mut self) {
+        let first = self.window_positions().first().copied().unwrap_or(0);
+        self.select_index(first);
+    }
+
+    /// Selects an entry index. Grid-like styles jump instead of sliding the
     /// highlight across many cards (e.g. on wrap-around); the 3D styles always
     /// animate, since the motion is the point there.
     fn select_index(&mut self, index: usize) {
@@ -421,26 +687,51 @@ impl GuiState {
         self.needs_repaint = true;
     }
 
+    /// Tab: the next window, wrapping. Pinned apps and closed windows are
+    /// skipped; from one of them this lands on the first window.
     pub fn select_next_item(&mut self) {
-        if self.visible.is_empty() {
-            return;
-        }
-        self.select_index((self.selected_item + 1) % self.visible.len());
+        self.select_window(true);
     }
 
+    /// Shift+Tab: the previous window, wrapping.
     pub fn select_previous_item(&mut self) {
-        if self.visible.is_empty() {
+        self.select_window(false);
+    }
+
+    fn select_window(&mut self, forward: bool) {
+        let windows = self.window_positions();
+        let n = windows.len();
+        if n == 0 {
             return;
         }
-        self.select_index((self.selected_item + self.visible.len() - 1) % self.visible.len());
+        let next = match (windows.iter().position(|&p| p == self.selected_item), forward) {
+            (Some(k), true) => (k + 1) % n,
+            (Some(k), false) => (k + n - 1) % n,
+            (None, true) => 0,
+            (None, false) => n - 1,
+        };
+        self.select_index(windows[next]);
+    }
+
+    /// Left and right arrows: the next or previous entry of any kind, wrapping.
+    pub fn select_adjacent(&mut self, forward: bool) {
+        let n = self.entries.len();
+        if n == 0 {
+            return;
+        }
+        self.select_index(if forward {
+            (self.selected_item + 1) % n
+        } else {
+            (self.selected_item + n - 1) % n
+        });
     }
 
     /// Moves the selection to the next (or previous) visible window of the
     /// selected window's app, wrapping. Does nothing when the app has no other
     /// visible window.
     pub fn select_same_app(&mut self, backwards: bool) {
-        let count = self.visible.len();
-        let Some(&current) = self.visible.get(self.selected_item) else {
+        let count = self.entries.len();
+        let Some(Entry::Window(current)) = self.entries.get(self.selected_item).copied() else {
             return;
         };
         let app_id = &self.items[current].app_id;
@@ -452,7 +743,9 @@ impl GuiState {
                     (self.selected_item + step) % count
                 }
             })
-            .find(|&index| self.items[self.visible[index]].app_id == *app_id);
+            .find(|&index| {
+                matches!(self.entries[index], Entry::Window(i) if self.items[i].app_id == *app_id)
+            });
         if let Some(index) = target {
             self.select_index(index);
         }
@@ -579,9 +872,11 @@ impl GuiState {
 
         LayoutResult {
             items: &self.items,
-            visible: &self.visible,
+            entries: &self.entries,
+            pinned: &self.pinned,
+            closed: &self.closed,
             query: &self.query,
-            selected_item: (!self.visible.is_empty()).then_some(self.selected_item),
+            selected_item: (!self.entries.is_empty()).then_some(self.selected_item),
             selection_position: self.selection_position,
             open_progress: self.open_progress,
             hovered_item: self.hovered_item,
@@ -633,62 +928,114 @@ impl GuiState {
             .saturating_sub(self.layout_params.window_padding * 2)
     }
 
-    /// Search header over centered rows of fixed-height cells.
+    /// Search header over sections of centered rows. Each section has a
+    /// heading and rows of cells of one height. The window is sized for
+    /// `all_entries` (everything, unfiltered) so it holds still while
+    /// `shown_entries` change with the search.
     fn rows_layout(
         &self,
-        all_widths: &[u32],
-        visible_widths: &[u32],
-        cell_height: u32,
+        all_entries: &[Entry],
+        shown_entries: &[Entry],
+        width_of: &dyn Fn(Entry) -> u32,
+        height_of: &dyn Fn(Section) -> u32,
         max_content_width: u32,
     ) -> LayoutComputed {
         let p = &self.layout_params;
         let gap = p.items_horizontal_gap;
-        let (all_rows, all_longest) = pack_rows(all_widths, max_content_width, gap);
-        let (rows, _) = pack_rows(visible_widths, max_content_width, gap);
-        let content_width = all_longest.max(self.min_content_width());
-        let (search_rect, label, top) = self.header(content_width as f32);
-
-        let rows_height = |count: usize| {
-            count as u32 * cell_height + (count as u32).saturating_sub(1) * p.items_vertical_gap
+        let sections_of = |entries: &[Entry]| -> Vec<(Section, Vec<u32>)> {
+            let mut sections: Vec<(Section, Vec<u32>)> = Vec::new();
+            for &entry in entries {
+                match sections.last_mut() {
+                    Some((section, widths)) if *section == entry.section() => widths.push(width_of(entry)),
+                    _ => sections.push((entry.section(), vec![width_of(entry)])),
+                }
+            }
+            // An empty switcher still shows the windows heading.
+            if sections.is_empty() {
+                sections.push((Section::Windows, Vec::new()));
+            }
+            sections
         };
+        let all = sections_of(all_entries);
+        let shown = sections_of(shown_entries);
+
+        let mut content_width_max = 0;
+        let mut all_height = 0;
+        for (index, (section, widths)) in all.iter().enumerate() {
+            let (rows, longest) = pack_rows(widths, max_content_width, gap);
+            content_width_max = content_width_max.max(longest);
+            let count = rows.len().max(1) as u32;
+            let rows_height = count * height_of(*section) + (count - 1) * p.items_vertical_gap;
+            all_height += p.section_label_height + rows_height;
+            if index > 0 {
+                all_height += p.items_vertical_gap;
+            }
+        }
+        let content_width = content_width_max.max(self.min_content_width());
+        let (search_rect, label, _) = self.header(content_width as f32);
+
         let padding = p.window_padding as f32;
         let mut rects = Vec::new();
-        let mut y = top;
-        for row in rows {
-            let row_width: u32 = row.iter().sum::<u32>() + (row.len() as u32).saturating_sub(1) * gap;
-            let mut x = padding + (content_width - row_width) as f32 / 2.0;
-            for width in row {
-                rects.push(Rect::from_min_size(
-                    Pos2::new(x, y),
-                    Vec2::new(width as f32, cell_height as f32),
-                ));
-                x += (width + gap) as f32;
+        let mut labels = Vec::new();
+        let mut y = label.y;
+        for (section, widths) in &shown {
+            labels.push((Pos2::new(label.x, y), *section));
+            y += p.section_label_height as f32;
+            let cell_height = height_of(*section);
+            let (rows, _) = pack_rows(widths, max_content_width, gap);
+            for row in rows {
+                let row_width: u32 = row.iter().sum::<u32>() + (row.len() as u32).saturating_sub(1) * gap;
+                let mut x = padding + (content_width - row_width) as f32 / 2.0;
+                for width in row {
+                    rects.push(Rect::from_min_size(
+                        Pos2::new(x, y),
+                        Vec2::new(width as f32, cell_height as f32),
+                    ));
+                    x += (width + gap) as f32;
+                }
+                y += (cell_height + p.items_vertical_gap) as f32;
             }
-            y += (cell_height + p.items_vertical_gap) as f32;
         }
         LayoutComputed {
             window_width: content_width + p.window_padding * 2,
-            window_height: top as u32 + rows_height(all_rows.len().max(1)) + p.window_padding,
+            window_height: label.y as u32 + all_height + p.window_padding,
             search_rect: Some(search_rect),
-            section_label_pos: Some(label),
+            section_labels: labels,
             item_rects: rects,
             ..Default::default()
         }
     }
 
     fn layout_grid(&self) -> LayoutComputed {
-        let all: Vec<u32> = self.items.iter().map(|i| self.grid_card_width(i)).collect();
-        let visible: Vec<u32> = self.visible.iter().map(|&i| all[i]).collect();
-        self.rows_layout(&all, &visible, self.grid_card_height(), self.content_max_width())
+        let [compact_w, compact_h] = metrics::COMPACT_CELL;
+        let width_of = |entry: Entry| match entry {
+            Entry::Window(i) => self.grid_card_width(&self.items[i]),
+            _ => compact_w as u32,
+        };
+        let height_of = |section: Section| match section {
+            Section::Windows => self.grid_card_height(),
+            _ => compact_h as u32,
+        };
+        self.rows_layout(
+            &self.entries_for(""),
+            &self.entries,
+            &width_of,
+            &height_of,
+            self.content_max_width(),
+        )
     }
 
     fn layout_icons(&self) -> LayoutComputed {
         let [cell_w, cell_h] = metrics::ICON_CELL;
-        let all = vec![cell_w as u32; self.items.len()];
-        let visible = vec![cell_w as u32; self.visible.len()];
         let columns = metrics::ICON_COLUMNS;
         let launcher_width = columns * cell_w as u32 + (columns - 1) * self.layout_params.items_horizontal_gap;
-        self.rows_layout(&all, &visible, cell_h as u32, self.content_max_width().min(launcher_width))
+        self.rows_layout(
+            &self.entries_for(""),
+            &self.entries,
+            &|_| cell_w as u32,
+            &|_| cell_h as u32,
+            self.content_max_width().min(launcher_width),
+        )
     }
 
     fn layout_strip(&self) -> LayoutComputed {
@@ -705,10 +1052,10 @@ impl GuiState {
         let rows = self.items.len().div_ceil(per_row).max(1) as f32;
         let grid_height = rows * cell + (rows - 1.0) * gap;
 
-        let rects = (0..self.visible.len())
+        let rects = (0..self.entries.len())
             .map(|index| {
                 let row = index / per_row;
-                let in_row = (self.visible.len() - row * per_row).min(per_row) as f32;
+                let in_row = (self.entries.len() - row * per_row).min(per_row) as f32;
                 let row_width = in_row * cell + (in_row - 1.0).max(0.0) * gap;
                 let x0 = padding + (content_width - row_width) / 2.0;
                 let col = (index % per_row) as f32;
@@ -731,38 +1078,75 @@ impl GuiState {
         }
     }
 
+    /// The list's lines: a heading before each section when more than one
+    /// section is listed, then one row per entry (its index in `entries`).
+    fn list_lines(entries: &[Entry]) -> Vec<ListLine> {
+        let multiple = entries.windows(2).any(|pair| pair[0].section() != pair[1].section());
+        let mut lines = Vec::new();
+        for (index, entry) in entries.iter().enumerate() {
+            if multiple && (index == 0 || entries[index - 1].section() != entry.section()) {
+                lines.push(ListLine::Heading(entry.section()));
+            }
+            lines.push(ListLine::Row(index));
+        }
+        lines
+    }
+
     fn layout_list(&mut self) -> LayoutComputed {
         let content_width = metrics::LIST_WIDTH;
         let (search_rect, _, _) = self.header(content_width);
         let top = search_rect.max.y + 10.0;
-        let max_rows = metrics::LIST_MAX_ROWS;
-        let shown = self.items.len().clamp(1, max_rows);
+        let max_height = metrics::LIST_MAX_ROWS as f32 * metrics::LIST_ROW;
+        let height_of = |line: &ListLine| match line {
+            ListLine::Heading(_) => metrics::LIST_HEADING,
+            ListLine::Row(_) => metrics::LIST_ROW,
+        };
+        let span = |lines: &[ListLine]| lines.iter().map(height_of).sum::<f32>();
 
-        // Keep the selection inside the visible rows.
-        if self.selected_item < self.list_scroll {
-            self.list_scroll = self.selected_item;
-        } else if self.selected_item >= self.list_scroll + max_rows {
-            self.list_scroll = self.selected_item + 1 - max_rows;
+        // The window is sized for everything, so it holds still while searching.
+        let shown_height = span(&Self::list_lines(&self.entries_for(""))).clamp(metrics::LIST_ROW, max_height);
+
+        let lines = Self::list_lines(&self.entries);
+        if let Some(selected) = lines.iter().position(|l| *l == ListLine::Row(self.selected_item)) {
+            if selected < self.list_scroll {
+                self.list_scroll = selected;
+                if selected > 0 && matches!(lines[selected - 1], ListLine::Heading(_)) {
+                    self.list_scroll -= 1;
+                }
+            }
+            while span(&lines[self.list_scroll..=selected]) > max_height {
+                self.list_scroll += 1;
+            }
         }
-        self.list_scroll = self.list_scroll.min(self.visible.len().saturating_sub(max_rows));
+        self.list_scroll = self.list_scroll.min(lines.len().saturating_sub(1));
+        while self.list_scroll > 0 && span(&lines[self.list_scroll - 1..]) <= max_height {
+            self.list_scroll -= 1;
+        }
 
         let padding = self.layout_params.window_padding as f32;
-        let rects = (0..self.visible.len())
-            .map(|index| {
-                if index < self.list_scroll || index >= self.list_scroll + max_rows {
-                    return Rect::NOTHING;
+        let mut rects = vec![Rect::NOTHING; self.entries.len()];
+        let mut labels = Vec::new();
+        let mut y = 0.0;
+        for line in &lines[self.list_scroll..] {
+            if y + height_of(line) > max_height {
+                break;
+            }
+            match line {
+                ListLine::Heading(section) => labels.push((Pos2::new(padding + 14.0, top + y + 6.0), *section)),
+                ListLine::Row(index) => {
+                    rects[*index] = Rect::from_min_size(
+                        Pos2::new(padding, top + y),
+                        Vec2::new(content_width, metrics::LIST_ROW - 4.0),
+                    );
                 }
-                let row = (index - self.list_scroll) as f32;
-                Rect::from_min_size(
-                    Pos2::new(padding, top + row * metrics::LIST_ROW),
-                    Vec2::new(content_width, metrics::LIST_ROW - 4.0),
-                )
-            })
-            .collect();
+            }
+            y += height_of(line);
+        }
         LayoutComputed {
             window_width: (content_width + padding * 2.0) as u32,
-            window_height: (top + shown as f32 * metrics::LIST_ROW + padding) as u32,
+            window_height: (top + shown_height + padding) as u32,
             search_rect: Some(search_rect),
+            section_labels: labels,
             item_rects: rects,
             ..Default::default()
         }
@@ -782,16 +1166,16 @@ impl GuiState {
         let cell = metrics::DOCK_CELL;
         let gap = metrics::DOCK_GAP;
         let fit = (((content_width + gap) / (cell + gap)) as usize).max(1);
-        let count = self.visible.len().min(fit);
+        let count = self.entries.len().min(fit);
         // Slide the dock so the selection stays in view when it can't show every window.
         let first = self
             .selected_item
             .saturating_sub(count / 2)
-            .min(self.visible.len().saturating_sub(count));
+            .min(self.entries.len().saturating_sub(count));
         let dock_width = count as f32 * cell + count.saturating_sub(1) as f32 * gap;
         let dock_x = padding + (content_width - dock_width) / 2.0;
         let dock_y = stage.max.y + 12.0;
-        let rects = (0..self.visible.len())
+        let rects = (0..self.entries.len())
             .map(|index| {
                 if index < first || index >= first + count {
                     return Rect::NOTHING;
@@ -815,6 +1199,13 @@ impl GuiState {
             ..Default::default()
         }
     }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ListLine {
+    Heading(Section),
+    /// Index into the entries.
+    Row(usize),
 }
 
 /// Greedily packs widths into rows no wider than `max_width`. Returns the rows
@@ -928,12 +1319,25 @@ mod tests {
         assert_eq!(state.get_selected_item_id(), Some(1));
     }
 
+    /// Three windows (ids 0-2), two pinned apps (one running) and two closed windows.
+    fn state_with_sections(style: Style) -> GuiState {
+        let mut state = state_with(&[("a", "x"), ("b", "y"), ("c", "z"), ("gone1", "g1"), ("gone2", "g2")]);
+        state.remove_item(3);
+        state.remove_item(4);
+        state.set_pinned(vec![PinnedApp::new("y", "Why"), PinnedApp::new("p", "Pee")]);
+        state.set_style_override(Some(style));
+        state.set_monitor_width(2560);
+        state
+    }
+
+    fn entry_list(state: &mut GuiState) -> Vec<Entry> {
+        state.calculate_layout().entries.to_vec()
+    }
+
     #[test]
     fn every_style_keeps_its_size_while_searching() {
         for style in Style::ALL {
-            let mut state = state_with(&[("a", "x"), ("b", "y"), ("c", "z")]);
-            state.set_style_override(Some(style));
-            state.set_monitor_width(2560);
+            let mut state = state_with_sections(style);
             let before = {
                 let layout = state.calculate_layout();
                 (layout.computed.window_width, layout.computed.window_height)
@@ -945,6 +1349,7 @@ mod tests {
                 before,
                 "{style:?}"
             );
+            // Window "a" only; "y"/"Why" and "p" do not contain an "a".
             let shown = layout.computed.item_rects.iter().filter(|r| r.is_positive()).count();
             assert_eq!(shown, 1, "{style:?}");
         }
@@ -955,29 +1360,50 @@ mod tests {
         let windows = many(30);
         for style in Style::ALL {
             let mut state = state_with(&refs(&windows));
+            for id in 0..4 {
+                state.remove_item(100 + id);
+            }
+            for n in 0..4 {
+                state.add_item(100 + n);
+                state.update_item_app_id(100 + n, format!("closing{n}"));
+                state.remove_item(100 + n);
+            }
+            state.set_pinned((0..3).map(|n| PinnedApp::new(format!("pin{n}"), format!("Pinned {n}"))).collect());
             state.set_style_override(Some(style));
             state.set_monitor_width(2560);
             state.reset_selected_item();
             for _ in 0..20 {
                 state.select_next_item();
             }
-            let layout = state.calculate_layout();
-            let window = Rect::from_min_size(
-                Pos2::ZERO,
-                Vec2::new(layout.computed.window_width as f32, layout.computed.window_height as f32),
-            );
-            for rect in layout.computed.item_rects.iter().filter(|r| r.is_positive()) {
-                assert!(window.contains_rect(*rect), "{style:?}: {rect:?} outside {window:?}");
+            check_inside(&mut state, style);
+            // And with the selection on the last entry of every kind.
+            for _ in 0..40 {
+                state.select_adjacent(true);
+                check_inside(&mut state, style);
             }
-            for (_, rect) in &layout.computed.toolbar_rects {
-                assert!(window.contains_rect(*rect), "{style:?}: toolbar {rect:?} outside {window:?}");
-                if let Some(search) = layout.computed.search_rect {
-                    assert!(!search.intersects(*rect), "{style:?}: toolbar overlaps search");
-                }
-            }
-            let selected = layout.computed.item_rects[layout.selected_item.unwrap()];
-            assert!(selected.is_positive(), "{style:?}: selection scrolled out of view");
         }
+    }
+
+    fn check_inside(state: &mut GuiState, style: Style) {
+        let layout = state.calculate_layout();
+        let window = Rect::from_min_size(
+            Pos2::ZERO,
+            Vec2::new(layout.computed.window_width as f32, layout.computed.window_height as f32),
+        );
+        for rect in layout.computed.item_rects.iter().filter(|r| r.is_positive()) {
+            assert!(window.contains_rect(*rect), "{style:?}: {rect:?} outside {window:?}");
+        }
+        for (_, rect) in &layout.computed.toolbar_rects {
+            assert!(window.contains_rect(*rect), "{style:?}: toolbar {rect:?} outside {window:?}");
+            if let Some(search) = layout.computed.search_rect {
+                assert!(!search.intersects(*rect), "{style:?}: toolbar overlaps search");
+            }
+        }
+        for (pos, _) in &layout.computed.section_labels {
+            assert!(window.contains(*pos), "{style:?}: heading {pos:?} outside {window:?}");
+        }
+        let selected = layout.computed.item_rects[layout.selected_item.unwrap()];
+        assert!(selected.is_positive(), "{style:?}: selection scrolled out of view");
     }
 
     #[test]
@@ -1065,6 +1491,273 @@ mod tests {
         state.tick(start);
         assert!(state.is_animating());
         assert!(!state.tick(start + Duration::from_millis(200)));
+    }
+
+    fn title_ids(state: &GuiState) -> Vec<String> {
+        state.closed().iter().map(|c| c.title().to_owned()).collect()
+    }
+
+    #[test]
+    fn closed_windows_keep_the_five_newest_first() {
+        let mut state = state_with(&[("w0", "a0"), ("w1", "a1"), ("w2", "a2"), ("w3", "a3"), ("w4", "a4"), ("w5", "a5"), ("w6", "a6")]);
+        for id in 0..7 {
+            state.remove_item(id);
+        }
+        assert_eq!(title_ids(&state), ["w6", "w5", "w4", "w3", "w2"]);
+        assert_eq!(state.closed()[0].app_id(), "a6");
+    }
+
+    #[test]
+    fn a_window_closed_without_an_app_id_is_not_remembered() {
+        let mut state = state_with(&[("anon", "")]);
+        state.remove_item(0);
+        assert!(state.closed().is_empty());
+    }
+
+    #[test]
+    fn a_reopened_window_leaves_the_closed_list() {
+        let mut state = state_with(&[("notes", "editor"), ("other", "editor"), ("keep", "term")]);
+        state.remove_item(0);
+        state.remove_item(1);
+        state.remove_item(2);
+        assert_eq!(title_ids(&state), ["keep", "other", "notes"]);
+
+        // Title arrives before the app id, as it can on the wire.
+        state.add_item(10);
+        state.update_item_title(10, "notes".to_string());
+        assert_eq!(state.closed().len(), 3, "title alone is not a match");
+        state.update_item_app_id(10, "editor".to_string());
+        assert_eq!(title_ids(&state), ["keep", "other"]);
+
+        // Same title under another app is a different window.
+        state.add_item(11);
+        state.update_item_app_id(11, "browser".to_string());
+        state.update_item_title(11, "keep".to_string());
+        assert_eq!(title_ids(&state), ["keep", "other"]);
+    }
+
+    #[test]
+    fn closing_the_same_window_twice_lists_it_once() {
+        let mut state = state_with(&[("notes", "editor"), ("notes", "editor")]);
+        state.remove_item(0);
+        state.remove_item(1);
+        assert_eq!(title_ids(&state), ["notes"]);
+    }
+
+    #[test]
+    fn display_order_is_pinned_then_windows_then_closed() {
+        let mut state = state_with_sections(Style::Grid);
+        assert_eq!(
+            entry_list(&mut state),
+            [
+                Entry::Pinned(0),
+                Entry::Pinned(1),
+                Entry::Window(0),
+                Entry::Window(1),
+                Entry::Window(2),
+                Entry::Closed(0),
+                Entry::Closed(1)
+            ]
+        );
+    }
+
+    #[test]
+    fn strip_carousel_and_fan_show_windows_only() {
+        for style in [Style::Strip, Style::Carousel, Style::Fan] {
+            let mut state = state_with_sections(style);
+            assert_eq!(
+                entry_list(&mut state),
+                [Entry::Window(0), Entry::Window(1), Entry::Window(2)],
+                "{style:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn tab_cycles_open_windows_only() {
+        for style in [Style::Grid, Style::Icons, Style::List] {
+            let mut state = state_with_sections(style);
+            state.reset_selected_item();
+            let mut seen = vec![state.get_selected_item_id()];
+            for _ in 0..4 {
+                state.select_next_item();
+                seen.push(state.get_selected_item_id());
+            }
+            assert_eq!(seen, [Some(1), Some(2), Some(0), Some(1), Some(2)], "{style:?}");
+            for _ in 0..4 {
+                state.select_previous_item();
+                assert!(state.get_selected_item_id().is_some(), "{style:?}");
+            }
+            assert_eq!(state.get_selected_item_id(), Some(1), "{style:?}");
+        }
+    }
+
+    #[test]
+    fn opening_selects_the_previous_window_even_with_sections() {
+        let mut state = state_with_sections(Style::Grid);
+        state.reset_selected_item();
+        assert_eq!(state.selected_entry(), Some(Entry::Window(1)));
+        assert_eq!(state.get_selected_item_id(), Some(1));
+        assert_eq!(state.get_numbered_item_id(1), Some(0));
+        assert_eq!(state.get_numbered_item_id(3), Some(2));
+        assert_eq!(state.get_numbered_item_id(4), None);
+    }
+
+    #[test]
+    fn arrows_walk_into_pinned_and_closed_entries() {
+        let mut state = state_with_sections(Style::Grid);
+        state.reset_selected_item();
+        state.select_adjacent(true);
+        state.select_adjacent(true);
+        assert_eq!(state.selected_entry(), Some(Entry::Closed(0)));
+        assert_eq!(state.get_selected_item_id(), None, "Alt release must not act on it");
+        state.select_adjacent(false);
+        state.select_adjacent(false);
+        state.select_adjacent(false);
+        state.select_adjacent(false);
+        assert_eq!(state.selected_entry(), Some(Entry::Pinned(1)));
+        assert_eq!(state.get_selected_item_id(), None);
+    }
+
+    #[test]
+    fn tab_from_a_pinned_or_closed_entry_returns_to_the_windows() {
+        let mut state = state_with_sections(Style::Grid);
+        state.reset_selected_item();
+        state.select_adjacent(false);
+        state.select_adjacent(false);
+        assert_eq!(state.selected_entry(), Some(Entry::Pinned(1)));
+        state.select_next_item();
+        assert_eq!(state.selected_entry(), Some(Entry::Window(0)));
+        state.select_adjacent(false);
+        state.select_previous_item();
+        assert_eq!(state.selected_entry(), Some(Entry::Window(2)));
+    }
+
+    #[test]
+    fn grid_arrows_down_reach_the_closed_row() {
+        let mut state = state_with_sections(Style::Grid);
+        state.reset_selected_item();
+        state.calculate_layout();
+        for _ in 0..3 {
+            state.select_vertical(true);
+            state.calculate_layout();
+        }
+        assert!(matches!(state.selected_entry(), Some(Entry::Closed(_))), "{:?}", state.selected_entry());
+        state.select_vertical(false);
+        assert!(matches!(state.selected_entry(), Some(Entry::Window(_) | Entry::Pinned(_))));
+    }
+
+    #[test]
+    fn sections_stack_pinned_windows_closed_down_the_grid() {
+        let mut state = state_with_sections(Style::Grid);
+        let layout = state.calculate_layout();
+        let labels: Vec<Section> = layout.computed.section_labels.iter().map(|(_, s)| *s).collect();
+        assert_eq!(labels, [Section::Pinned, Section::Windows, Section::Closed]);
+        let ys: Vec<f32> = layout.computed.section_labels.iter().map(|(p, _)| p.y).collect();
+        assert!(ys[0] < ys[1] && ys[1] < ys[2], "{ys:?}");
+        let rects = &layout.computed.item_rects;
+        assert!(rects[0].max.y <= rects[2].min.y, "pinned above windows");
+        assert!(rects[4].max.y <= rects[5].min.y, "windows above closed");
+    }
+
+    #[test]
+    fn search_ranks_open_windows_then_pinned_then_closed() {
+        let mut state = state_with(&[("Calc notes", "editor"), ("Files", "files"), ("old calc", "gone")]);
+        state.remove_item(2);
+        state.set_pinned(vec![PinnedApp::new("org.gnome.Calculator", "Calculator"), PinnedApp::new("f", "Files")]);
+        state.set_style_override(Some(Style::Grid));
+        state.push_query("CALC");
+        assert_eq!(
+            entry_list(&mut state),
+            [Entry::Window(0), Entry::Pinned(0), Entry::Closed(0)]
+        );
+        assert_eq!(state.selected_entry(), Some(Entry::Window(0)), "best match is the open window");
+    }
+
+    #[test]
+    fn search_with_only_pinned_matches_selects_the_pinned_app() {
+        let mut state = state_with(&[("Files", "files")]);
+        state.set_pinned(vec![PinnedApp::new("org.gnome.Calculator", "Calculator")]);
+        state.set_style_override(Some(Style::List));
+        state.push_query("calc");
+        assert_eq!(state.selected_entry(), Some(Entry::Pinned(0)));
+        assert_eq!(
+            state.selected_activation(),
+            Some(Activation::Launch("org.gnome.Calculator".to_string()))
+        );
+        state.pop_query();
+        state.pop_query();
+        state.pop_query();
+        state.pop_query();
+        assert_eq!(state.selected_entry(), Some(Entry::Window(0)), "empty search selects the first window");
+    }
+
+    #[test]
+    fn pinned_app_with_an_open_window_switches_to_its_latest_window() {
+        let mut state = state_with(&[("one", "calc"), ("two", "calc"), ("other", "term")]);
+        state.set_pinned(vec![PinnedApp::new("CALC", "Calculator")]);
+        state.set_style_override(Some(Style::Grid));
+        state.signal_item_activation(1);
+        assert_eq!(state.activation_at(0), Some(Activation::Window(1)));
+        state.signal_item_activation(0);
+        assert_eq!(state.activation_at(0), Some(Activation::Window(0)));
+    }
+
+    #[test]
+    fn pinned_app_without_a_window_asks_to_launch() {
+        let mut state = state_with(&[("other", "term")]);
+        state.set_pinned(vec![PinnedApp::new("org.gnome.Calculator", "Calculator")]);
+        state.set_style_override(Some(Style::Grid));
+        assert_eq!(
+            state.activation_at(0),
+            Some(Activation::Launch("org.gnome.Calculator".to_string()))
+        );
+        assert_eq!(state.activation_at(1), Some(Activation::Window(0)));
+        assert_eq!(state.activation_at(2), None);
+    }
+
+    #[test]
+    fn a_closed_window_asks_to_launch_its_app() {
+        let mut state = state_with(&[("notes", "editor")]);
+        state.set_style_override(Some(Style::Icons));
+        state.remove_item(0);
+        assert_eq!(state.activation_at(0), Some(Activation::Launch("editor".to_string())));
+    }
+
+    #[test]
+    fn number_badges_count_windows_only() {
+        let mut state = state_with_sections(Style::Grid);
+        let layout = state.calculate_layout();
+        let badges: Vec<Option<usize>> = (0..layout.entries.len()).map(|p| layout.number_badge(p)).collect();
+        assert_eq!(badges, [None, None, Some(1), Some(2), Some(3), None, None]);
+    }
+
+    #[test]
+    fn list_scrolls_to_a_selection_in_the_closed_section() {
+        let windows = many(14);
+        let mut state = state_with(&refs(&windows));
+        for id in [12, 13] {
+            state.remove_item(id);
+        }
+        state.set_style_override(Some(Style::List));
+        state.reset_selected_item();
+        for _ in 0..12 {
+            state.select_adjacent(true);
+        }
+        assert!(matches!(state.selected_entry(), Some(Entry::Closed(_))));
+        let layout = state.calculate_layout();
+        assert!(layout.computed.item_rects[layout.selected_item.unwrap()].is_positive());
+        assert!(layout.computed.section_labels.iter().any(|(_, s)| *s == Section::Closed));
+    }
+
+    #[test]
+    fn a_style_change_keeps_the_selected_window() {
+        let mut state = state_with_sections(Style::Grid);
+        state.reset_selected_item();
+        state.set_style_override(Some(Style::Strip));
+        assert_eq!(state.get_selected_item_id(), Some(1));
+        state.set_style_override(Some(Style::List));
+        assert_eq!(state.get_selected_item_id(), Some(1));
     }
 
     #[test]

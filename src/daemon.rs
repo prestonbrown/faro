@@ -5,7 +5,8 @@ use std::{
 };
 
 use anyhow::Context;
-use smithay_client_toolkit::reexports::client::EventQueue;
+use fast_image_resize::images::Image;
+use smithay_client_toolkit::reexports::client::{EventQueue, backend::ReadEventsGuard};
 use smithay_client_toolkit::seat::keyboard::Modifiers;
 use tokio::{
     io::unix::AsyncFd,
@@ -151,6 +152,31 @@ fn preview_action(visible: bool, current: Option<[usize; 2]>, incoming: [usize; 
     }
 }
 
+/// What woke the daemon loop.
+enum Wake {
+    /// A held switcher's show delay ran out.
+    Reveal,
+    /// The wait for the settings focus token ran out.
+    SettingsTokenTimeout,
+    /// The Wayland connection has events to read.
+    WaylandReadable,
+    WaylandClient(Option<WaylandClientEvent>),
+    RendererFrame,
+    Preview(u32, Image<'static>),
+    Ipc(Option<IpcCommand>),
+    ScreenshotTimer(Option<()>),
+    Gui(GuiEvent),
+    Config(ConfigEvent),
+}
+
+/// Completes when `deadline` passes; never when there is none.
+async fn deadline_elapsed(deadline: Option<Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await,
+        None => std::future::pending().await,
+    }
+}
+
 /// How long to wait for the compositor's focus token before opening the
 /// settings window without one.
 const TOKEN_WAIT: Duration = Duration::from_millis(500);
@@ -277,268 +303,294 @@ impl Daemon {
                 continue;
             };
 
-            // SAFETY: the descriptor is borrowed from `read_guard`, which every arm
-            // below keeps alive until it has dropped `async_fd`, and the
-            // connection keeps it open and unchanged meanwhile.
-            let async_fd = unsafe { AsyncFd::register(read_guard.connection_fd()) }.map_err(std::io::Error::from)?;
+            let wake = self.next_wake(&read_guard).await?;
 
             // A prepared read blocks every other reader of the connection, including
-            // the GPU driver's swapchain, so every arm but the read releases it first.
-            let token_deadline = self.settings_request.deadline;
-            let reveal_deadline = self.reveal_deadline;
-            tokio::select! {
-                _ = async {
-                    match reveal_deadline {
-                        Some(deadline) => tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await,
-                        None => std::future::pending().await,
-                    }
-                } => {
-                    drop(async_fd);
-                    drop(read_guard);
-                    self.reveal()?;
-                },
-                _ = async {
-                    match token_deadline {
-                        Some(deadline) => tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await,
-                        None => std::future::pending().await,
-                    }
-                } => {
-                    drop(async_fd);
-                    drop(read_guard);
-                    if self.settings_request.expired(Instant::now()) {
-                        self.open_settings(None)?;
-                    }
-                },
-                _ = async_fd.readable() => {
-                    drop(async_fd);
-                    read_guard.read()?;
-                    self.wayland_client_q
-                        .dispatch_pending(&mut self.wayland_client)?;
-                },
-                result = self.wayland_client_rx.recv() => {
-                    drop(async_fd);
-                    drop(read_guard);
-                    let event = result.context("wayland client has crashed")?;
-                    trace!("received wayland client event {:?}", event);
+            // the GPU driver's swapchain, so it is released before anything runs.
+            if matches!(wake, Wake::WaylandReadable) {
+                read_guard.read()?;
+            } else {
+                drop(read_guard);
+            }
 
-                    match event {
-                        WaylandClientEvent::ActivationToken(token) => {
-                            if let Some(token) = self.settings_request.token(token) {
-                                self.open_settings(Some(&token))?;
-                            }
-                        }
-                        WaylandClientEvent::LayerShellConfigure(configure) => {
-                            let (width, height) = configure.new_size;
-                            self.width = if width == 0 { self.width } else { width };
-                            self.height = if height == 0 { self.height } else { height };
+            self.handle(wake).await?;
+        }
+    }
 
-                            if !self.visible || !self.wayland_client.has_surfaces() {
-                                continue;
-                            }
+    /// Waits for whatever wakes the loop next. `read_guard` is borrowed only so
+    /// the Wayland connection's descriptor can be polled.
+    async fn next_wake(&mut self, read_guard: &ReadEventsGuard) -> anyhow::Result<Wake> {
+        // SAFETY: the descriptor is borrowed from `read_guard`, which outlives
+        // `async_fd`, and the connection keeps it open and unchanged meanwhile.
+        let async_fd = unsafe { AsyncFd::register(read_guard.connection_fd()) }.map_err(std::io::Error::from)?;
 
-                            self.configured = true;
-                            self.wayland_client.set_logical_size(self.width, self.height);
-                            self.renderer.init_surface(&mut self.wayland_client, self.width, self.height, self.scale, self.renderer_tx.clone())?;
-                        }
-                        WaylandClientEvent::LayerShellClosed => {
-                            tracing::debug!("the compositor closed the switcher surface");
-                            if self.visible {
-                                self.update_visibility(false)?;
-                            }
-                        }
-                        WaylandClientEvent::ScaleChanged(scale) => {
-                            if (scale - self.scale).abs() > f32::EPSILON {
-                                debug!("scale {} -> {}", self.scale, scale);
-                                self.scale = scale;
-                                if self.visible && self.configured && self.wayland_client.has_surfaces() {
-                                    self.renderer.init_surface(&mut self.wayland_client, self.width, self.height, self.scale, self.renderer_tx.clone())?;
-                                }
-                            }
-                        }
-                        WaylandClientEvent::Egui(events) => {
-                            self.gui.handle_events(events);
-                            self.fit_if_visible()?;
+        let token_deadline = self.settings_request.deadline;
+        let reveal_deadline = self.reveal_deadline;
+        Ok(tokio::select! {
+            _ = deadline_elapsed(reveal_deadline) => Wake::Reveal,
+            _ = deadline_elapsed(token_deadline) => Wake::SettingsTokenTimeout,
+            _ = async_fd.readable() => Wake::WaylandReadable,
+            result = self.wayland_client_rx.recv() => Wake::WaylandClient(result),
+            Some(()) = self.renderer_rx.recv() => Wake::RendererFrame,
+            Some((id, preview_image)) = self.preview_resizer.recv() => Wake::Preview(id, preview_image),
+            result = self.ipc_listener.recv() => Wake::Ipc(result),
+            result = self.screenshot_timer.wait() => Wake::ScreenshotTimer(result),
+            Some(event) = self.gui.recv() => Wake::Gui(event),
+            Some(event) = self.config_handle.recv() => Wake::Config(event),
+        })
+    }
 
-                            if self.gui.needs_repaint() {
-                                self.request_repaint()?
-                            }
-                        }
-                        WaylandClientEvent::PaintRequest => self.paint()?,
-                        WaylandClientEvent::ModifierChange => {
-                            let wl_modifiers = self.wayland_client.get_modifiers();
-
-                            let released = required_modifier_released(&self.required_modifiers, wl_modifiers);
-                            match on_modifiers_changed(self.visible, released, self.gui.selected_activation()) {
-                                ModifierRelease::Activate(activation) => self.activate(activation)?,
-                                ModifierRelease::Hide => self.update_visibility(false)?,
-                                ModifierRelease::Ignore => {}
-                            }
-                        }
-                        WaylandClientEvent::TopLevelAdded(id) => {
-                            self.gui.add_item(id);
-                            self.fit_if_visible()?;
-                        }
-                        WaylandClientEvent::TopLevelActivated(id) => {
-                            self.gui.signal_item_activation(id);
-
-                            // take screenshot for preview
-                            if self.visible && self.wayland_client.has_surfaces() {
-                                continue
-                            }
-
-                            self.screenshot_timer.ping_after(Duration::from_secs(1)).await?;
-                        }
-                        WaylandClientEvent::TopLevelTitleUpdate(id, new_title) => {
-                            self.gui.update_item_title(id, new_title);
-                            self.fit_if_visible()?;
-                        }
-                        WaylandClientEvent::TopLevelAppIdUpdate(id, new_app_id) => {
-                            self.gui.update_item_app_id(id, new_app_id);
-                            self.fit_if_visible()?;
-                        }
-                        WaylandClientEvent::TopLevelRemoved(id) => {
-                            self.gui.remove_item(id);
-                            self.fit_if_visible()?;
-                        }
-                        WaylandClientEvent::ScreencopyDone(id, buffer, format) => {
-                            let _span = tracing::trace_span!("Resize", id=id).entered();
-                            tracing::trace!("start");
-
-                            let pixels = self
-                                .wayland_client
-                                .get_buffer_mut(&buffer, |slice| capture_to_rgb(format, slice));
-                            if let Some(pixels) = pixels {
-                                let (width, height) =
-                                    (pixels.len() as u32 / buffer.height() as u32 / 3, buffer.height() as u32);
-                                self.preview_resizer.resize_rgb_pixels(
-                                    id,
-                                    (pixels, width),
-                                    self.gui.calculate_preview_size((width, height)),
-                                );
-                            } else {
-                                tracing::warn!("Skipping capture {id}: unsupported pixel format {format:?}");
-                            }
-                        }
-                    }
-                },
-                Some(()) = self.renderer_rx.recv() => {
-                    drop(async_fd);
-                    drop(read_guard);
-                    self.paint()?
+    async fn handle(&mut self, wake: Wake) -> anyhow::Result<()> {
+        match wake {
+            Wake::Reveal => self.reveal(),
+            Wake::SettingsTokenTimeout => {
+                if self.settings_request.expired(Instant::now()) {
+                    self.open_settings(None)?;
                 }
-                Some((id, preview_image)) = self.preview_resizer.recv() => {
-                    drop(async_fd);
-                    drop(read_guard);
-                    let size = [preview_image.width() as usize, preview_image.height() as usize];
-                    match preview_action(self.visible, self.gui.item_preview_size(id), size) {
-                        PreviewAction::Apply => {
-                            self.pending_previews.remove(&id);
-                            self.gui.update_item_preview(id, preview_image.buffer(), preview_image.width());
-                            if self.visible {
-                                self.request_repaint()?;
-                            }
-                        }
-                        PreviewAction::Hold => {
-                            self.pending_previews.insert(id, (preview_image.buffer().to_vec(), preview_image.width()));
-                        }
-                    }
-                }
-                result = self.ipc_listener.recv() => {
-                    drop(async_fd);
-                    drop(read_guard);
-                    let event = result.context("ipc server has crashed")?;
-                    tracing::debug!("ipc event: {:?}", event);
+                Ok(())
+            }
+            Wake::WaylandReadable => {
+                self.wayland_client_q.dispatch_pending(&mut self.wayland_client)?;
+                Ok(())
+            }
+            Wake::WaylandClient(result) => {
+                let event = result.context("wayland client has crashed")?;
+                trace!("received wayland client event {:?}", event);
+                self.handle_wayland_event(event).await
+            }
+            Wake::RendererFrame => self.paint(),
+            Wake::Preview(id, preview_image) => self.handle_preview(id, preview_image),
+            Wake::Ipc(result) => {
+                let command = result.context("ipc server has crashed")?;
+                tracing::debug!("ipc event: {:?}", command);
+                self.handle_ipc(command)
+            }
+            Wake::ScreenshotTimer(result) => {
+                result.context("screenshot timer has unexpectedly crashed")?;
+                self.capture_previews();
+                Ok(())
+            }
+            Wake::Gui(event) => self.handle_gui_event(event),
+            Wake::Config(ConfigEvent::Updated) => {
+                self.gui.update_from_config(self.config_handle.get_config());
+                Ok(())
+            }
+        }
+    }
 
-                    match event {
-                        IpcCommand::Ping => (),
-                        IpcCommand::Show { direction, mut modifiers, style } => {
-                            mem::swap(&mut self.required_modifiers, &mut modifiers);
-                            if self.visible {
-                                if let Some(direction) = direction {
-                                    match direction {
-                                        Direction::Previous => self.gui.select_previous_item(),
-                                        Direction::Next => self.gui.select_next_item(),
-                                    }
-                                    self.request_repaint()?;
-                                }
-                                self.reveal()?;
-                            } else {
-                                self.gui.set_style_override(style);
-                                let delay = self.config_handle.get_config().window.show_delay;
-                                let deadline = reveal_at(Instant::now(), !self.required_modifiers.is_empty(), delay);
-                                self.reveal_deadline = deadline;
-                                self.update_visibility(true)?;
-                            }
-                        }
-                        IpcCommand::Hide => self.update_visibility(false)?,
-                    }
+    async fn handle_wayland_event(&mut self, event: WaylandClientEvent) -> anyhow::Result<()> {
+        match event {
+            WaylandClientEvent::ActivationToken(token) => {
+                if let Some(token) = self.settings_request.token(token) {
+                    self.open_settings(Some(&token))?;
                 }
-                result = self.screenshot_timer.wait() => {
-                    drop(async_fd);
-                    drop(read_guard);
-                    result.context("screenshot timer has unexpectedly crashed")?;
+            }
+            WaylandClientEvent::LayerShellConfigure(configure) => {
+                let (width, height) = configure.new_size;
+                self.width = if width == 0 { self.width } else { width };
+                self.height = if height == 0 { self.height } else { height };
 
-                    if self.visible {
-                        continue;
-                    }
+                if !self.visible || !self.wayland_client.has_surfaces() {
+                    return Ok(());
+                }
 
-                    let qh = self.wayland_client_q.handle();
-                    if let Some(active_window_id) = self.get_active_window_id() {
-                        self.wayland_client.capture_toplevel(active_window_id, &qh);
-                    }
-                    for id in self.wayland_client.toplevel_ids() {
-                        if self.gui.item_preview_size(id).is_none() {
-                            self.wayland_client.capture_toplevel(id, &qh);
-                        }
-                    }
+                self.configured = true;
+                self.wayland_client.set_logical_size(self.width, self.height);
+                self.renderer.init_surface(
+                    &mut self.wayland_client,
+                    self.width,
+                    self.height,
+                    self.scale,
+                    self.renderer_tx.clone(),
+                )?;
+            }
+            WaylandClientEvent::LayerShellClosed => {
+                tracing::debug!("the compositor closed the switcher surface");
+                if self.visible {
+                    self.update_visibility(false)?;
                 }
-                Some(event) = self.gui.recv() => {
-                    drop(async_fd);
-                    drop(read_guard);
-                    match event {
-                        GuiEvent::Activate(activation) => {
-                            if self.visible {
-                                self.activate(activation)?;
-                            }
-                        }
-                        GuiEvent::CloseClicked(window_id) => {
-                            self.wayland_client.close_window(window_id);
-                        }
-                        GuiEvent::StyleChosen(style) => {
-                            self.config_handle.set_style(style);
-                            self.gui.set_style_override(Some(style));
-                            if self.visible {
-                                self.fit_surface(true)?;
-                            }
-                        }
-                        GuiEvent::SettingsClicked => {
-                            let qh = self.wayland_client_q.handle();
-                            if self.visible
-                                && self.wayland_client.request_activation_token(&qh, SETTINGS_APP_ID)
-                            {
-                                self.settings_request.start(Instant::now());
-                            } else {
-                                self.open_settings(None)?;
-                            }
-                        }
-                        GuiEvent::Dismissed => {
-                            if self.visible {
-                                self.update_visibility(false)?;
-                            }
-                        }
-                    }
-                }
-                Some(event) = self.config_handle.recv() => {
-                    drop(async_fd);
-                    drop(read_guard);
-                    match event {
-                        ConfigEvent::Updated => {
-                            self.gui.update_from_config(self.config_handle.get_config());
-                        }
+            }
+            WaylandClientEvent::ScaleChanged(scale) => {
+                if (scale - self.scale).abs() > f32::EPSILON {
+                    debug!("scale {} -> {}", self.scale, scale);
+                    self.scale = scale;
+                    if self.visible && self.configured && self.wayland_client.has_surfaces() {
+                        self.renderer.init_surface(
+                            &mut self.wayland_client,
+                            self.width,
+                            self.height,
+                            self.scale,
+                            self.renderer_tx.clone(),
+                        )?;
                     }
                 }
             }
+            WaylandClientEvent::Egui(events) => {
+                self.gui.handle_events(events);
+                self.fit_if_visible()?;
+
+                if self.gui.needs_repaint() {
+                    self.request_repaint()?
+                }
+            }
+            WaylandClientEvent::PaintRequest => self.paint()?,
+            WaylandClientEvent::ModifierChange => {
+                let wl_modifiers = self.wayland_client.get_modifiers();
+
+                let released = required_modifier_released(&self.required_modifiers, wl_modifiers);
+                match on_modifiers_changed(self.visible, released, self.gui.selected_activation()) {
+                    ModifierRelease::Activate(activation) => self.activate(activation)?,
+                    ModifierRelease::Hide => self.update_visibility(false)?,
+                    ModifierRelease::Ignore => {}
+                }
+            }
+            WaylandClientEvent::TopLevelAdded(id) => {
+                self.gui.add_item(id);
+                self.fit_if_visible()?;
+            }
+            WaylandClientEvent::TopLevelActivated(id) => {
+                self.gui.signal_item_activation(id);
+
+                // take screenshot for preview
+                if self.visible && self.wayland_client.has_surfaces() {
+                    return Ok(());
+                }
+
+                self.screenshot_timer.ping_after(Duration::from_secs(1)).await?;
+            }
+            WaylandClientEvent::TopLevelTitleUpdate(id, new_title) => {
+                self.gui.update_item_title(id, new_title);
+                self.fit_if_visible()?;
+            }
+            WaylandClientEvent::TopLevelAppIdUpdate(id, new_app_id) => {
+                self.gui.update_item_app_id(id, new_app_id);
+                self.fit_if_visible()?;
+            }
+            WaylandClientEvent::TopLevelRemoved(id) => {
+                self.gui.remove_item(id);
+                self.fit_if_visible()?;
+            }
+            WaylandClientEvent::ScreencopyDone(id, buffer, format) => {
+                let _span = tracing::trace_span!("Resize", id = id).entered();
+                tracing::trace!("start");
+
+                let pixels = self
+                    .wayland_client
+                    .get_buffer_mut(&buffer, |slice| capture_to_rgb(format, slice));
+                if let Some(pixels) = pixels {
+                    let (width, height) = (pixels.len() as u32 / buffer.height() as u32 / 3, buffer.height() as u32);
+                    self.preview_resizer.resize_rgb_pixels(
+                        id,
+                        (pixels, width),
+                        self.gui.calculate_preview_size((width, height)),
+                    );
+                } else {
+                    tracing::warn!("Skipping capture {id}: unsupported pixel format {format:?}");
+                }
+            }
         }
+        Ok(())
+    }
+
+    fn handle_preview(&mut self, id: u32, preview_image: Image<'static>) -> anyhow::Result<()> {
+        let size = [preview_image.width() as usize, preview_image.height() as usize];
+        match preview_action(self.visible, self.gui.item_preview_size(id), size) {
+            PreviewAction::Apply => {
+                self.pending_previews.remove(&id);
+                self.gui
+                    .update_item_preview(id, preview_image.buffer(), preview_image.width());
+                if self.visible {
+                    self.request_repaint()?;
+                }
+            }
+            PreviewAction::Hold => {
+                self.pending_previews
+                    .insert(id, (preview_image.buffer().to_vec(), preview_image.width()));
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_ipc(&mut self, command: IpcCommand) -> anyhow::Result<()> {
+        match command {
+            IpcCommand::Ping => (),
+            IpcCommand::Show {
+                direction,
+                mut modifiers,
+                style,
+            } => {
+                mem::swap(&mut self.required_modifiers, &mut modifiers);
+                if self.visible {
+                    if let Some(direction) = direction {
+                        match direction {
+                            Direction::Previous => self.gui.select_previous_item(),
+                            Direction::Next => self.gui.select_next_item(),
+                        }
+                        self.request_repaint()?;
+                    }
+                    self.reveal()?;
+                } else {
+                    self.gui.set_style_override(style);
+                    let delay = self.config_handle.get_config().window.show_delay;
+                    let deadline = reveal_at(Instant::now(), !self.required_modifiers.is_empty(), delay);
+                    self.reveal_deadline = deadline;
+                    self.update_visibility(true)?;
+                }
+            }
+            IpcCommand::Hide => self.update_visibility(false)?,
+        }
+        Ok(())
+    }
+
+    /// Captures the active window and any without a preview, while hidden.
+    fn capture_previews(&mut self) {
+        if self.visible {
+            return;
+        }
+
+        let qh = self.wayland_client_q.handle();
+        if let Some(active_window_id) = self.get_active_window_id() {
+            self.wayland_client.capture_toplevel(active_window_id, &qh);
+        }
+        for id in self.wayland_client.toplevel_ids() {
+            if self.gui.item_preview_size(id).is_none() {
+                self.wayland_client.capture_toplevel(id, &qh);
+            }
+        }
+    }
+
+    fn handle_gui_event(&mut self, event: GuiEvent) -> anyhow::Result<()> {
+        match event {
+            GuiEvent::Activate(activation) => {
+                if self.visible {
+                    self.activate(activation)?;
+                }
+            }
+            GuiEvent::CloseClicked(window_id) => {
+                self.wayland_client.close_window(window_id);
+            }
+            GuiEvent::StyleChosen(style) => {
+                self.config_handle.set_style(style);
+                self.gui.set_style_override(Some(style));
+                if self.visible {
+                    self.fit_surface(true)?;
+                }
+            }
+            GuiEvent::SettingsClicked => {
+                let qh = self.wayland_client_q.handle();
+                if self.visible && self.wayland_client.request_activation_token(&qh, SETTINGS_APP_ID) {
+                    self.settings_request.start(Instant::now());
+                } else {
+                    self.open_settings(None)?;
+                }
+            }
+            GuiEvent::Dismissed => {
+                if self.visible {
+                    self.update_visibility(false)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Makes a held switcher visible: starts its fade and turns on blur.

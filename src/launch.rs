@@ -25,19 +25,12 @@ pub fn report_failure(app_id: &str, err: &anyhow::Error) {
     let name = IconHelper::desktop_entry_for_app_id(app_id)
         .and_then(|entry| entry.name().map(str::to_owned))
         .unwrap_or_else(|| app_id.to_owned());
-    let spawned = Command::new("notify-send")
+    let mut notify = Command::new("notify-send");
+    notify
         .args(["--app-name=Faro", "--icon=dialog-error"])
         .arg(format!("Could not start {name}"))
-        .arg(notification_body(err))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
-    if let Ok(mut child) = spawned {
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-    }
+        .arg(notification_body(err));
+    let _ = spawn_detached(&mut notify);
 }
 
 /// The error's causes as sentences, escaped for notification servers that
@@ -81,28 +74,38 @@ fn terminal_prefix(terminal_env: Option<&str>, installed: impl Fn(&str) -> bool)
 }
 
 fn on_path(program: &str) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+    find_program(program, None, std::env::var_os("PATH").as_deref(), Path::is_file).is_some()
 }
 
-/// Starts the program a desktop file's `Exec` names, detached from Faro:
-/// its own process group, no standard streams, working directory from `Path`.
-pub fn launch_desktop_file(path: &Path) -> anyhow::Result<()> {
-    let command = LaunchCommand::from_file(path)?;
-    let mut child = Command::new(&command.program)
-        .args(&command.args)
-        .current_dir(command.working_dir.as_deref().unwrap_or_else(|| Path::new("/")))
+/// Starts `command` detached from Faro: its own process group, no standard
+/// streams, and `/` as the working directory unless the command has one.
+/// The child is reaped when it exits, so it never lingers as a zombie.
+pub fn spawn_detached(command: &mut Command) -> std::io::Result<()> {
+    if command.get_current_dir().is_none() {
+        command.current_dir("/");
+    }
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0)
-        .spawn()
-        .with_context(|| format!("Could not run {}", command.program))?;
-    // Reaps the child when it exits so it doesn't linger as a zombie.
+        .spawn()?;
     std::thread::spawn(move || {
         let _ = child.wait();
     });
     Ok(())
+}
+
+/// Starts the program a desktop file's `Exec` names, detached from Faro,
+/// with the working directory from `Path`.
+pub fn launch_desktop_file(path: &Path) -> anyhow::Result<()> {
+    let launch = LaunchCommand::from_file(path)?;
+    let mut command = Command::new(&launch.program);
+    command.args(&launch.args);
+    if let Some(dir) = &launch.working_dir {
+        command.current_dir(dir);
+    }
+    spawn_detached(&mut command).with_context(|| format!("Could not run {}", launch.program))
 }
 
 #[derive(Debug, PartialEq)]
@@ -178,25 +181,46 @@ pub fn spawn_settings() -> anyhow::Result<()> {
 /// Starts one of Faro's programs (found as `find_program` does) with `args`,
 /// in its own process group with no standard streams, so it outlives the caller.
 pub fn spawn_program(program: &str, args: &[&str]) -> anyhow::Result<()> {
-    let path = find_program(
+    let path = find_installed(program)?;
+    spawn_detached(Command::new(&path).args(args))
+        .with_context(|| format!("Could not run {}", path.display()))
+}
+
+/// Runs one of Faro's programs to completion and reports a failure with
+/// what it printed to stderr. For short-lived commands such as `faro show`.
+pub fn run_program(program: &str, args: &[&str]) -> anyhow::Result<()> {
+    let path = find_installed(program)?;
+    run_to_completion(Command::new(&path).args(args))
+        .with_context(|| format!("{} {} failed", program, args.join(" ")))
+}
+
+fn find_installed(program: &str) -> anyhow::Result<PathBuf> {
+    find_program(
         program,
         std::env::current_exe().ok().as_deref(),
         std::env::var_os("PATH").as_deref(),
         Path::is_file,
     )
-    .with_context(|| format!("{program} is not installed (looked next to this program and on PATH)"))?;
-    let mut child = Command::new(&path)
-        .args(args)
+    .with_context(|| format!("{program} is not installed (looked next to this program and on PATH)"))
+}
+
+/// Waits for `command`; a non-zero exit becomes an error carrying its stderr.
+fn run_to_completion(command: &mut Command) -> anyhow::Result<()> {
+    let output = command
+        .current_dir("/")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .with_context(|| format!("Could not run {}", path.display()))?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+        .stderr(Stdio::piped())
+        .output()?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr.trim();
+    if stderr.is_empty() {
+        anyhow::bail!("exited with {}", output.status)
+    }
+    anyhow::bail!("{stderr}")
 }
 
 /// Splits an `Exec` value into program and arguments. Undoes the key-file
@@ -483,5 +507,43 @@ mod tests {
             None
         );
         assert_eq!(find_program(SETTINGS_PROGRAM, None, None, |_| true), None);
+    }
+
+    #[test]
+    fn a_detached_command_runs_in_the_root_directory_unless_given_one() {
+        let dir = std::env::temp_dir().join(format!("faro-detached-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (default_out, given_out) = (dir.join("default"), dir.join("given"));
+        let record = |out: &Path| format!("pwd > '{}'", out.display());
+
+        spawn_detached(Command::new("sh").arg("-c").arg(record(&default_out))).unwrap();
+        spawn_detached(Command::new("sh").arg("-c").arg(record(&given_out)).current_dir(&dir)).unwrap();
+
+        let read = |out: &Path| {
+            for _ in 0..200 {
+                if let Ok(text) = std::fs::read_to_string(out)
+                    && !text.is_empty()
+                {
+                    return text.trim().to_owned();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("{} was not written within 2 s", out.display());
+        };
+        let (default_dir, given_dir) = (read(&default_out), read(&given_out));
+        let expected = std::fs::canonicalize(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(default_dir, "/");
+        assert_eq!(Path::new(&given_dir), expected);
+    }
+
+    #[test]
+    fn a_failing_command_reports_what_it_printed() {
+        let err = run_to_completion(Command::new("sh").args(["-c", "echo no daemon >&2; exit 3"])).unwrap_err();
+        assert_eq!(err.to_string(), "no daemon");
+        let err = run_to_completion(Command::new("sh").args(["-c", "exit 4"])).unwrap_err();
+        assert!(err.to_string().contains("exit status: 4"), "{err}");
+        run_to_completion(&mut Command::new("true")).unwrap();
     }
 }

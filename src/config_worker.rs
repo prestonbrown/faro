@@ -156,12 +156,15 @@ pub fn save_style(path: &Path, style: Style) -> anyhow::Result<()> {
 pub fn set_config_value(path: &Path, keys: &[&str], new: toml_edit::Value) -> anyhow::Result<()> {
     let (last, parents) = keys.split_last().context("no key to set")?;
     edit_config(path, |doc| {
-        let mut table = doc.as_table_mut();
+        // `TableLike` covers inline tables (`window = { padding = 30 }`) too.
+        let mut table: &mut dyn toml_edit::TableLike = doc.as_table_mut();
         for key in parents {
+            if table.get(key).is_none() {
+                table.insert(key, toml_edit::Item::Table(toml_edit::Table::new()));
+            }
             table = table
-                .entry(key)
-                .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
-                .as_table_mut()
+                .get_mut(key)
+                .and_then(toml_edit::Item::as_table_like_mut)
                 .with_context(|| format!("`{key}` in the config file is not a table"))?;
         }
         match table.get_mut(last).and_then(toml_edit::Item::as_value_mut) {
@@ -172,7 +175,9 @@ pub fn set_config_value(path: &Path, keys: &[&str], new: toml_edit::Value) -> an
                 *value = new;
                 *value.decor_mut() = decor;
             }
-            None => table[*last] = toml_edit::Item::Value(new),
+            None => {
+                table.insert(last, toml_edit::Item::Value(new));
+            }
         }
         Ok(())
     })
@@ -363,7 +368,7 @@ impl ConfigHandle {
     }
 }
 
-fn style_name(style: Style) -> &'static str {
+pub fn style_name(style: Style) -> &'static str {
     match style {
         Style::Grid => "grid",
         Style::Icons => "icons",
@@ -581,6 +586,20 @@ mod tests {
         assert!(set_config_value(&dir.file(), &["window", "padding"], 1.into()).is_err());
 
         assert_eq!(fs::read_to_string(dir.file()).unwrap(), "[window\npadding = \n");
+    }
+
+    #[test]
+    fn a_key_in_an_inline_table_is_edited_in_place() {
+        let dir = TempDir::new("inline");
+        fs::write(dir.file(), "window = { padding = 30, max_width = 70 }\n").unwrap();
+
+        set_config_value(&dir.file(), &["window", "padding"], 12.into()).unwrap();
+        set_config_value(&dir.file(), &["window", "blur"], false.into()).unwrap();
+
+        let config = load_config(&dir.file()).unwrap();
+        assert_eq!(config.window.padding, 12);
+        assert_eq!(config.window.max_width, 70);
+        assert!(!config.window.blur);
     }
 
     #[test]

@@ -123,7 +123,11 @@ impl Daemon {
                 continue;
             };
 
-            let async_fd = AsyncFd::new(read_guard.connection_fd())?;
+            // SAFETY: the descriptor is borrowed from `read_guard`, which every arm
+            // below keeps alive until it has dropped `async_fd`, and the
+            // connection keeps it open and unchanged meanwhile.
+            let async_fd = unsafe { AsyncFd::register(read_guard.connection_fd()) }
+                .map_err(std::io::Error::from)?;
 
             // A prepared read blocks every other reader of the connection, including
             // the GPU driver's swapchain, so every arm but the read releases it first.

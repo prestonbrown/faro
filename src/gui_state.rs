@@ -1846,12 +1846,16 @@ mod tests {
     }
 
     #[test]
-    fn the_toolbar_has_one_button_per_style_then_the_gear() {
-        let buttons: Vec<_> = ToolbarButton::ALL.to_vec();
-        assert_eq!(buttons.len(), Style::ALL.len() + 1);
-        assert_eq!(buttons.last(), Some(&ToolbarButton::Settings));
+    fn the_toolbar_fits_the_narrowest_window_with_the_widest_padding() {
         for style in Style::ALL {
-            assert!(buttons.contains(&ToolbarButton::Style(style)));
+            let mut state = state_with(&[("only", "app")]);
+            let mut config = Config::default();
+            config.window.padding = 100;
+            config.window.max_width = 1;
+            state.update_from_config(&config);
+            state.set_style_override(Some(style));
+            state.set_monitor_width(1280);
+            check_inside(&mut state, style);
         }
     }
 

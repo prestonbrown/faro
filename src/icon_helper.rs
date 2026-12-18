@@ -24,6 +24,8 @@ pub struct DesktopEntry {
     wm_class: Option<String>,
     exec_stem: Option<String>,
     icon: Option<String>,
+    /// `NoDisplay=true`: not meant for application menus.
+    no_display: bool,
 }
 
 lazy_static! {
@@ -64,6 +66,11 @@ impl DesktopEntry {
     /// matches this entry.
     pub fn app_id(&self) -> &str {
         &self.stem
+    }
+
+    /// Whether application menus and pickers list this entry.
+    pub fn is_listed(&self) -> bool {
+        !self.no_display
     }
 
     /// The unlocalized `Name=` value.
@@ -157,29 +164,30 @@ impl IconHelper {
                 if path.extension() != Some(OsStr::new("desktop")) {
                     continue;
                 }
-                let (Some(stem), Ok(ini)) = (
-                    path.file_stem().and_then(OsStr::to_str),
-                    Ini::load_from_file(&path),
-                ) else {
-                    continue;
-                };
-                let Some(section) = ini.section(Some("Desktop Entry")) else {
-                    continue;
-                };
-                let usable = section.get("Hidden").is_none_or(|v| v.trim() != "true")
-                    && section.get("Type").is_none_or(|v| v.trim() == "Application");
-                let entry = DesktopEntry {
-                    path: path.clone(),
-                    name: section.get("Name").map(str::to_owned),
-                    stem: stem.to_owned(),
-                    wm_class: section.get("StartupWMClass").map(str::to_owned),
-                    exec_stem: section.get("Exec").and_then(Self::exec_stem),
-                    icon: section.get("Icon").map(|icon| icon.trim().to_owned()),
-                };
-                found.push((entry, usable));
+                found.extend(Self::read_entry(&path));
             }
         }
         usable_entries(found)
+    }
+
+    /// Reads one `.desktop` file; the flag says whether it is usable (an
+    /// application that is not `Hidden`).
+    fn read_entry(path: &Path) -> Option<(DesktopEntry, bool)> {
+        let stem = path.file_stem().and_then(OsStr::to_str)?;
+        let ini = Ini::load_from_file(path).ok()?;
+        let section = ini.section(Some("Desktop Entry"))?;
+        let usable = section.get("Hidden").is_none_or(|v| v.trim() != "true")
+            && section.get("Type").is_none_or(|v| v.trim() == "Application");
+        let entry = DesktopEntry {
+            path: path.to_path_buf(),
+            name: section.get("Name").map(str::to_owned),
+            stem: stem.to_owned(),
+            wm_class: section.get("StartupWMClass").map(str::to_owned),
+            exec_stem: section.get("Exec").and_then(Self::exec_stem),
+            icon: section.get("Icon").map(|icon| icon.trim().to_owned()),
+            no_display: section.get("NoDisplay").is_some_and(|v| v.trim() == "true"),
+        };
+        Some((entry, usable))
     }
 
     fn exec_stem(exec: &str) -> Option<String> {
@@ -298,6 +306,7 @@ mod tests {
             wm_class: wm_class.map(str::to_owned),
             exec_stem: exec.map(str::to_owned),
             icon: None,
+            no_display: false,
         }
     }
 
@@ -331,5 +340,26 @@ mod tests {
         ];
         let stems: Vec<_> = usable_entries(found).into_iter().map(|e| e.stem).collect();
         assert_eq!(stems, ["files"]);
+    }
+
+    #[test]
+    fn a_no_display_entry_is_usable_for_matching_but_not_listed() {
+        let dir = std::env::temp_dir().join(format!("faro-entries-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, extra: &str| {
+            let path = dir.join(name);
+            fs::write(&path, format!("[Desktop Entry]\nType=Application\nName=App\nExec=app\n{extra}")).unwrap();
+            path
+        };
+        let shown = IconHelper::read_entry(&write("shown.desktop", "")).unwrap();
+        let hidden_from_menus = IconHelper::read_entry(&write("helper.desktop", "NoDisplay=true\n")).unwrap();
+        let removed = IconHelper::read_entry(&write("gone.desktop", "Hidden=true\n")).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+
+        assert!(shown.0.is_listed() && shown.1);
+        assert!(!hidden_from_menus.0.is_listed());
+        assert!(hidden_from_menus.1, "still matches windows");
+        assert!(!removed.1);
     }
 }

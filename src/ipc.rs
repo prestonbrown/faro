@@ -106,16 +106,13 @@ impl FaroIpc {
         while let Some(result) = framed.next().await {
             let Ok(bytes) = result else { continue };
 
-            let response =
-                if let Ok(command) = rkyv::from_bytes::<IpcCommand, rancor::Error>(&bytes) {
-                    tracing::trace!("IPC RECEIVED");
-                    tx.send(command)?;
-                    IpcCommandResponse::Success
-                } else {
-                    IpcCommandResponse::Error(
-                        "Unrecognized IPC command. Try reloading the faro daemon?".into(),
-                    )
-                };
+            let response = if let Ok(command) = rkyv::from_bytes::<IpcCommand, rancor::Error>(&bytes) {
+                tracing::trace!("IPC RECEIVED");
+                tx.send(command)?;
+                IpcCommandResponse::Success
+            } else {
+                IpcCommandResponse::Error("Unrecognized IPC command. Try reloading the faro daemon?".into())
+            };
 
             let response_bytes = rkyv::to_bytes::<rancor::Error>(&response)?;
             framed.send(response_bytes.into_vec().into()).await?;
@@ -131,10 +128,7 @@ impl FaroIpc {
         }
     }
 
-    async fn send_socket_command(
-        socket_path: &PathBuf,
-        command: IpcCommand,
-    ) -> Result<IpcCommandResponse> {
+    async fn send_socket_command(socket_path: &PathBuf, command: IpcCommand) -> Result<IpcCommandResponse> {
         let stream = UnixStream::connect(&socket_path).await?;
 
         let mut framed = Framed::new(stream, LengthDelimitedCodec::new());
@@ -143,10 +137,7 @@ impl FaroIpc {
             .send(rkyv::to_bytes::<rancor::Error>(&command)?.into_vec().into())
             .await?;
 
-        let bytes = framed
-            .next()
-            .await
-            .context("stream closed without response?")??;
+        let bytes = framed.next().await.context("stream closed without response?")??;
 
         let response = rkyv::from_bytes::<IpcCommandResponse, rancor::Error>(&bytes)?;
         Ok(response)

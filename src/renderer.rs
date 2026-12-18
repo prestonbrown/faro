@@ -8,8 +8,8 @@ use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
 use smithay_client_toolkit::shm::slot::Buffer;
 use tokio::sync::mpsc::UnboundedSender;
 use wgpu::{
-    Adapter, BackendOptions, Backends, CurrentSurfaceTexture, Instance, InstanceDescriptor,
-    InstanceFlags, MemoryBudgetThresholds, TextureFormat,
+    Adapter, BackendOptions, Backends, CurrentSurfaceTexture, Instance, InstanceDescriptor, InstanceFlags,
+    MemoryBudgetThresholds, TextureFormat,
 };
 
 use crate::{
@@ -57,7 +57,10 @@ enum SurfaceSlot {
     #[default]
     Empty,
     /// Creation runs off-thread; the latest requested size is applied when it lands.
-    Creating { width: u32, height: u32 },
+    Creating {
+        width: u32,
+        height: u32,
+    },
     Ready(WgpuSurface),
 }
 
@@ -88,11 +91,7 @@ impl WgpuRenderer {
             .await?;
 
         let adapter_info = adapter.get_info();
-        tracing::info!(
-            "Adapter [{}][{}] acquired.",
-            adapter_info.name,
-            adapter_info.backend
-        );
+        tracing::info!("Adapter [{}][{}] acquired.", adapter_info.name, adapter_info.backend);
         // A CPU rasterizer (llvmpipe, lavapipe) is slower than the software renderer.
         anyhow::ensure!(
             adapter_info.device_type != wgpu::DeviceType::Cpu,
@@ -233,7 +232,9 @@ impl Renderer for WgpuRenderer {
             if (wgpu_surface.surface_config.width, wgpu_surface.surface_config.height) != (width, height) {
                 wgpu_surface.surface_config.width = width;
                 wgpu_surface.surface_config.height = height;
-                wgpu_surface.surface.configure(&state.device, &wgpu_surface.surface_config);
+                wgpu_surface
+                    .surface
+                    .configure(&state.device, &wgpu_surface.surface_config);
             }
             *slot = SurfaceSlot::Ready(wgpu_surface);
             drop(slot);
@@ -272,23 +273,20 @@ impl Renderer for WgpuRenderer {
         let width = surface_config.width;
         let height = surface_config.height;
 
-        let mut encoder =
-            self.state
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("Render Encoder"),
-                });
+        let mut encoder = self
+            .state
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Render Encoder"),
+            });
 
         let screen_descriptor = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [width, height],
             pixels_per_point: self.scale,
         };
 
-        let (textures_delta, clipped_primitives) = gui.get_output(
-            width as f32 / self.scale,
-            height as f32 / self.scale,
-            self.scale,
-        );
+        let (textures_delta, clipped_primitives) =
+            gui.get_output(width as f32 / self.scale, height as f32 / self.scale, self.scale);
 
         tracing::trace!("Updating textures");
 
@@ -393,9 +391,7 @@ impl Renderer for SoftwareRenderer {
         let (width, height) = physical_size(width, height, scale);
         tracing::debug!("creating {width}x{height} px buffer at scale {scale}");
         self.scale = scale;
-        self.buffer = wayland_client
-            .create_buffer(width as i32, height as i32)?
-            .into();
+        self.buffer = wayland_client.create_buffer(width as i32, height as i32)?.into();
         tracing::debug!("created buffer");
         request_paint.send(())?;
         Ok(())
@@ -413,11 +409,8 @@ impl Renderer for SoftwareRenderer {
         };
 
         let (width, height) = (buffer.stride() / 4, buffer.height());
-        let (textures_delta, clipped_primitives) = gui.get_output(
-            width as f32 / self.scale,
-            height as f32 / self.scale,
-            self.scale,
-        );
+        let (textures_delta, clipped_primitives) =
+            gui.get_output(width as f32 / self.scale, height as f32 / self.scale, self.scale);
 
         wayland_client.get_buffer_mut(buffer, |pixels| {
             // Transparency is not handled correctly if we do not reset the buffer
@@ -427,12 +420,7 @@ impl Renderer for SoftwareRenderer {
             let mut buffer_ref = BufferMutRef::new(pixelbuf, width as usize, height as usize);
 
             self.sw_render
-                .render(
-                &mut buffer_ref,
-                &clipped_primitives,
-                &textures_delta,
-                self.scale,
-            );
+                .render(&mut buffer_ref, &clipped_primitives, &textures_delta, self.scale);
         });
 
         wayland_client.update_surface_buffer(buffer);

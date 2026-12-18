@@ -3,22 +3,21 @@
 
 mod model;
 
-use std::{path::{Path, PathBuf}, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use anyhow::Context;
 
+use cosmic::ApplicationExt as _;
 use cosmic::{
     Element,
     app::{Core, Settings, Task},
     iced::{Alignment, Length, Size},
     widget::{self, settings},
 };
-use faro::{
-    config_worker,
-    icon_helper::IconHelper,
-    launch, setup,
-};
-use cosmic::ApplicationExt as _;
+use faro::{config_worker, icon_helper::IconHelper, launch, setup};
 use model::{AppChoice, NumField, PinOp, Store, WidthUnit};
 
 const APP_ID: &str = "io.github.prestonbrown.Faro";
@@ -126,8 +125,7 @@ impl App {
             .and_then(|exe| setup::install_with(&exe))
             .map(|report| {
                 if report.alt_tab_taken_by_other {
-                    self.alt_tab_note =
-                        Some("Alt+Tab is bound to another program. Faro left it alone.".into());
+                    self.alt_tab_note = Some("Alt+Tab is bound to another program. Faro left it alone.".into());
                 }
             })
         } else {
@@ -245,10 +243,8 @@ impl cosmic::Application for App {
             Message::Reset => self.edit(Store::reset),
             Message::ShowSwitcher => {
                 return cosmic::task::future(async {
-                    let result = tokio::task::spawn_blocking(|| {
-                        launch::run_program("faro", &["show", "--stay-open"])
-                    })
-                    .await;
+                    let result =
+                        tokio::task::spawn_blocking(|| launch::run_program("faro", &["show", "--stay-open"])).await;
                     Message::ShowSwitcherDone(match result {
                         Ok(Ok(())) => None,
                         Ok(Err(err)) => Some(format!("{err:#}")),
@@ -330,8 +326,7 @@ impl App {
                 settings::item_row(vec![
                     widget::column::with_children(vec![
                         widget::text::body("Max width").into(),
-                        widget::text::caption("Share of the screen, or a fixed width in pixels")
-                            .into(),
+                        widget::text::caption("Share of the screen, or a fixed width in pixels").into(),
                     ])
                     .width(Length::Fill)
                     .into(),
@@ -349,8 +344,7 @@ impl App {
                 settings::item_row(vec![
                     widget::column::with_children(vec![
                         widget::text::body("Show delay (ms)").into(),
-                        widget::text::caption("A quicker Alt+Tab switches without showing Faro")
-                            .into(),
+                        widget::text::caption("A quicker Alt+Tab switches without showing Faro").into(),
                     ])
                     .width(Length::Fill)
                     .into(),
@@ -435,16 +429,18 @@ impl App {
     }
 
     fn alt_tab_section(&self) -> Element<'_, Message> {
-        let mut section = settings::section().title("Alt+Tab").add(settings::item_row(vec![
-            widget::column::with_children(vec![
-                widget::text::body("Use Faro for Alt+Tab").into(),
-                widget::text::caption("Also starts Faro at login").into(),
+        let mut section = settings::section().title("Alt+Tab").add(
+            settings::item_row(vec![
+                widget::column::with_children(vec![
+                    widget::text::body("Use Faro for Alt+Tab").into(),
+                    widget::text::caption("Also starts Faro at login").into(),
+                ])
+                .width(Length::Fill)
+                .into(),
+                widget::toggler(self.bound).on_toggle(Message::AltTab).into(),
             ])
-            .width(Length::Fill)
-            .into(),
-            widget::toggler(self.bound).on_toggle(Message::AltTab).into(),
-        ])
-        .align_y(Alignment::Center));
+            .align_y(Alignment::Center),
+        );
         if let Some(note) = &self.alt_tab_note {
             section = section.add(widget::text::caption(note.as_str()));
         }

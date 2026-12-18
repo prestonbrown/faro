@@ -13,8 +13,8 @@ use crate::icon_helper::IconHelper;
 
 /// Launches the app whose windows report `app_id`.
 pub fn launch_app(app_id: &str) -> anyhow::Result<()> {
-    let entry = IconHelper::desktop_entry_for_app_id(app_id)
-        .with_context(|| format!("No installed app matches {app_id}"))?;
+    let entry =
+        IconHelper::desktop_entry_for_app_id(app_id).with_context(|| format!("No installed app matches {app_id}"))?;
     launch_desktop_file(entry.path())
 }
 
@@ -37,7 +37,10 @@ pub fn report_failure(app_id: &str, err: &anyhow::Error) {
 /// read the body as markup.
 fn notification_body(err: &anyhow::Error) -> String {
     let text: Vec<String> = err.chain().map(|cause| format!("{cause}.")).collect();
-    text.join(" ").replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    text.join(" ")
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
 }
 
 /// Terminals that can run a command, most preferred first, each with the
@@ -59,8 +62,14 @@ const TERMINALS: [(&str, &str); 8] = [
 /// terminal listed in `TERMINALS` gets its own flag; any other gets `-e`.
 fn terminal_prefix(terminal_env: Option<&str>, installed: impl Fn(&str) -> bool) -> Option<Vec<String>> {
     let flag_for = |program: &str| {
-        let name = Path::new(program).file_name().and_then(|n| n.to_str()).unwrap_or(program);
-        TERMINALS.iter().find(|(known, _)| *known == name).map_or("-e", |(_, flag)| *flag)
+        let name = Path::new(program)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(program);
+        TERMINALS
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map_or("-e", |(_, flag)| *flag)
     };
     let mut words = match terminal_env.map(split_words).filter(|words| !words.is_empty()) {
         Some(words) => words,
@@ -144,7 +153,8 @@ impl LaunchCommand {
         let mut words = parse_exec(exec);
         if in_terminal {
             let terminal = std::env::var("TERMINAL").ok();
-            let prefix = terminal_prefix(terminal.as_deref(), on_path).context("It needs a terminal, and none was found")?;
+            let prefix =
+                terminal_prefix(terminal.as_deref(), on_path).context("It needs a terminal, and none was found")?;
             words.splice(0..0, prefix);
         }
         let mut words = words.into_iter();
@@ -400,7 +410,10 @@ mod tests {
 
     #[test]
     fn plain_arguments_split_on_spaces() {
-        assert_eq!(words("gnome-calculator --mode  basic"), ["gnome-calculator", "--mode", "basic"]);
+        assert_eq!(
+            words("gnome-calculator --mode  basic"),
+            ["gnome-calculator", "--mode", "basic"]
+        );
     }
 
     #[test]
@@ -489,7 +502,10 @@ mod tests {
         let file = dir.join("touch.desktop");
         std::fs::write(
             &file,
-            format!("[Desktop Entry]\nType=Application\nName=Touch\nExec=touch \"{}\" %U\n", marker.display()),
+            format!(
+                "[Desktop Entry]\nType=Application\nName=Touch\nExec=touch \"{}\" %U\n",
+                marker.display()
+            ),
         )
         .unwrap();
         launch_desktop_file(&file).unwrap();
@@ -504,7 +520,10 @@ mod tests {
     #[test]
     fn terminal_apps_run_in_terminal_env_or_the_first_installed_terminal() {
         let none = |_: &str| false;
-        assert_eq!(terminal_prefix(Some("wezterm"), none), Some(vec!["wezterm".into(), "-e".into()]));
+        assert_eq!(
+            terminal_prefix(Some("wezterm"), none),
+            Some(vec!["wezterm".into(), "-e".into()])
+        );
         assert_eq!(
             terminal_prefix(Some("kitty --single-instance"), none),
             Some(vec!["kitty".into(), "--single-instance".into()])
@@ -513,23 +532,37 @@ mod tests {
             terminal_prefix(Some("/usr/bin/gnome-terminal"), none),
             Some(vec!["/usr/bin/gnome-terminal".into(), "--".into()])
         );
-        assert_eq!(terminal_prefix(Some("  "), |p| p == "xterm"), Some(vec!["xterm".into(), "-e".into()]));
+        assert_eq!(
+            terminal_prefix(Some("  "), |p| p == "xterm"),
+            Some(vec!["xterm".into(), "-e".into()])
+        );
         let installed = |p: &str| matches!(p, "kitty" | "xterm" | "gnome-terminal");
         assert_eq!(terminal_prefix(None, installed), Some(vec!["kitty".into()]));
-        assert_eq!(terminal_prefix(None, |p| p == "gnome-terminal"), Some(vec!["gnome-terminal".into(), "--".into()]));
+        assert_eq!(
+            terminal_prefix(None, |p| p == "gnome-terminal"),
+            Some(vec!["gnome-terminal".into(), "--".into()])
+        );
         assert_eq!(terminal_prefix(None, none), None);
     }
 
     #[test]
     fn the_notification_reads_as_sentences_with_markup_escaped() {
         let err = anyhow::anyhow!("No such file").context("Could not run a&b <x>");
-        assert_eq!(notification_body(&err), "Could not run a&amp;b &lt;x&gt;. No such file.");
+        assert_eq!(
+            notification_body(&err),
+            "Could not run a&amp;b &lt;x&gt;. No such file."
+        );
     }
 
     #[test]
     fn the_settings_program_beside_faro_wins_over_path() {
         let exists = |p: &Path| p == Path::new("/opt/faro/faro-settings") || p == Path::new("/usr/bin/faro-settings");
-        let found = find_program(SETTINGS_PROGRAM, Some(Path::new("/opt/faro/faro")), Some("/usr/bin".as_ref()), exists);
+        let found = find_program(
+            SETTINGS_PROGRAM,
+            Some(Path::new("/opt/faro/faro")),
+            Some("/usr/bin".as_ref()),
+            exists,
+        );
         assert_eq!(found, Some(PathBuf::from("/opt/faro/faro-settings")));
     }
 
@@ -548,7 +581,12 @@ mod tests {
     #[test]
     fn a_missing_settings_program_is_none() {
         assert_eq!(
-            find_program(SETTINGS_PROGRAM, Some(Path::new("/opt/faro/faro")), Some("/usr/bin".as_ref()), |_| false),
+            find_program(
+                SETTINGS_PROGRAM,
+                Some(Path::new("/opt/faro/faro")),
+                Some("/usr/bin".as_ref()),
+                |_| false
+            ),
             None
         );
         assert_eq!(find_program(SETTINGS_PROGRAM, None, None, |_| true), None);
@@ -596,11 +634,8 @@ mod tests {
     #[test]
     fn a_command_that_outlasts_the_timeout_is_killed_and_reported() {
         let started = std::time::Instant::now();
-        let err = run_to_completion(
-            Command::new("sleep").arg("30"),
-            std::time::Duration::from_millis(200),
-        )
-        .unwrap_err();
+        let err =
+            run_to_completion(Command::new("sleep").arg("30"), std::time::Duration::from_millis(200)).unwrap_err();
         assert!(err.to_string().contains("timed out"), "{err}");
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }

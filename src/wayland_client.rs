@@ -1,47 +1,4 @@
 use anyhow::Context;
-use raw_window_handle::{
-    RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle,
-};
-use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState, Region},
-    delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
-    delegate_registry, delegate_seat, delegate_shm,
-    output::{OutputHandler, OutputState},
-    reexports::{
-        client::{
-            self, Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
-            globals::registry_queue_init,
-            protocol::{
-                wl_keyboard::WlKeyboard,
-                wl_output::{Transform, WlOutput},
-                wl_pointer::WlPointer,
-                wl_seat::WlSeat,
-                wl_shm::Format,
-                wl_surface::WlSurface,
-            },
-        },
-    },
-    registry::{ProvidesRegistryState, RegistryState},
-    registry_handlers,
-    seat::{
-        Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers},
-        pointer::{
-            CursorIcon, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec, ThemedPointer,
-        },
-    },
-    shell::{
-        WaylandSurface,
-        wlr_layer::{
-            Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface,
-            LayerSurfaceConfigure,
-        },
-    },
-    shm::{
-        Shm, ShmHandler,
-        slot::{Buffer, SlotPool},
-    },
-};
 use cosmic_protocols::{
     toplevel_info::v1::client::{
         zcosmic_toplevel_handle_v1::{self, ZcosmicToplevelHandleV1},
@@ -49,7 +6,45 @@ use cosmic_protocols::{
     },
     toplevel_management::v1::client::zcosmic_toplevel_manager_v1::ZcosmicToplevelManagerV1,
 };
+use raw_window_handle::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState, Region},
+    delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer, delegate_registry,
+    delegate_seat, delegate_shm,
+    output::{OutputHandler, OutputState},
+    reexports::client::{
+        self, Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum,
+        globals::registry_queue_init,
+        protocol::{
+            wl_keyboard::WlKeyboard,
+            wl_output::{Transform, WlOutput},
+            wl_pointer::WlPointer,
+            wl_seat::WlSeat,
+            wl_shm::Format,
+            wl_surface::WlSurface,
+        },
+    },
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
+    seat::{
+        Capability, SeatHandler, SeatState,
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers},
+        pointer::{CursorIcon, PointerEvent, PointerEventKind, PointerHandler, ThemeSpec, ThemedPointer},
+    },
+    shell::{
+        WaylandSurface,
+        wlr_layer::{
+            Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure,
+        },
+    },
+    shm::{
+        Shm, ShmHandler,
+        slot::{Buffer, SlotPool},
+    },
+};
 use std::{collections::HashMap, ffi::c_void, ptr::NonNull};
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tracing::debug;
 use wayland_protocols::ext::{
     background_effect::v1::client::{
         ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1,
@@ -69,10 +64,6 @@ use wayland_protocols::ext::{
         ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1},
     },
 };
-use wayland_protocols::xdg::activation::v1::client::{
-    xdg_activation_token_v1::{self, XdgActivationTokenV1},
-    xdg_activation_v1::XdgActivationV1,
-};
 use wayland_protocols::wp::{
     fractional_scale::v1::client::{
         wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
@@ -80,8 +71,10 @@ use wayland_protocols::wp::{
     },
     viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use tracing::debug;
+use wayland_protocols::xdg::activation::v1::client::{
+    xdg_activation_token_v1::{self, XdgActivationTokenV1},
+    xdg_activation_v1::XdgActivationV1,
+};
 
 use crate::wayland_client_event::WaylandClientEvent;
 
@@ -193,11 +186,7 @@ pub struct RawHandles {
 unsafe impl Send for RawHandles {}
 
 impl WaylandClient {
-    pub fn init() -> anyhow::Result<(
-        Self,
-        EventQueue<Self>,
-        UnboundedReceiver<WaylandClientEvent>,
-    )> {
+    pub fn init() -> anyhow::Result<(Self, EventQueue<Self>, UnboundedReceiver<WaylandClientEvent>)> {
         let connection = Connection::connect_to_env()?;
         let (globals, event_queue): (_, EventQueue<Self>) = registry_queue_init(&connection)?;
         let qh = event_queue.handle();
@@ -222,12 +211,8 @@ impl WaylandClient {
         let capture_source_manager = globals
             .bind::<ExtForeignToplevelImageCaptureSourceManagerV1, _, _>(&qh, 1..=1, ())
             .context("compositor lacks ext_foreign_toplevel_image_capture_source_manager_v1")?;
-        let background_effect_manager = globals
-            .bind::<ExtBackgroundEffectManagerV1, _, _>(&qh, 1..=1, ())
-            .ok();
-        let fractional_scale_manager = globals
-            .bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, ())
-            .ok();
+        let background_effect_manager = globals.bind::<ExtBackgroundEffectManagerV1, _, _>(&qh, 1..=1, ()).ok();
+        let fractional_scale_manager = globals.bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, ()).ok();
         let viewporter = globals.bind::<WpViewporter, _, _>(&qh, 1..=1, ()).ok();
         let activation_manager = globals.bind::<XdgActivationV1, _, _>(&qh, 1..=1, ()).ok();
         let copy_capture_manager = globals
@@ -282,10 +267,7 @@ impl WaylandClient {
 
     fn set_cursor(&mut self) {
         if let Some(ref mut pointer) = self.themed_pointer {
-            if pointer
-                .set_cursor(&self.connection, self.requested_cursor)
-                .is_ok()
-            {
+            if pointer.set_cursor(&self.connection, self.requested_cursor).is_ok() {
                 self.current_cursor = self.requested_cursor.into();
             }
         }
@@ -328,17 +310,15 @@ impl WaylandClient {
 
         // The buffer is rendered at the preferred fractional scale; the viewport
         // maps it onto the logical surface size.
-        let (viewport, fractional_scale) =
-            match (&self.viewporter, &self.fractional_scale_manager) {
-                (Some(viewporter), Some(manager)) => {
-                    let viewport = viewporter.get_viewport(&wl_surface, queue_handle, ());
-                    viewport.set_destination(width as i32, height as i32);
-                    let fractional =
-                        manager.get_fractional_scale(&wl_surface, queue_handle, ());
-                    (Some(viewport), Some(fractional))
-                }
-                _ => (None, None),
-            };
+        let (viewport, fractional_scale) = match (&self.viewporter, &self.fractional_scale_manager) {
+            (Some(viewporter), Some(manager)) => {
+                let viewport = viewporter.get_viewport(&wl_surface, queue_handle, ());
+                viewport.set_destination(width as i32, height as i32);
+                let fractional = manager.get_fractional_scale(&wl_surface, queue_handle, ());
+                (Some(viewport), Some(fractional))
+            }
+            _ => (None, None),
+        };
 
         layer_surface.commit();
 
@@ -446,17 +426,11 @@ impl WaylandClient {
     }
 
     pub fn create_buffer(&mut self, width: i32, height: i32) -> anyhow::Result<Buffer> {
-        let (buffer, _) = self
-            .pool
-            .create_buffer(width, height, width * 4, Format::Argb8888)?;
+        let (buffer, _) = self.pool.create_buffer(width, height, width * 4, Format::Argb8888)?;
         Ok(buffer)
     }
 
-    pub fn get_buffer_mut<T>(
-        &mut self,
-        buffer: &Buffer,
-        handle_buffer: impl FnOnce(&mut [u8]) -> T,
-    ) -> T {
+    pub fn get_buffer_mut<T>(&mut self, buffer: &Buffer, handle_buffer: impl FnOnce(&mut [u8]) -> T) -> T {
         let canvas = buffer.canvas(&mut self.pool).unwrap();
 
         handle_buffer(canvas)
@@ -619,46 +593,19 @@ impl WaylandClient {
 }
 
 impl CompositorHandler for WaylandClient {
-    fn scale_factor_changed(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &WlSurface,
-        _: i32,
-    ) {
-    }
+    fn scale_factor_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: i32) {}
 
-    fn transform_changed(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &WlSurface,
-        _: Transform,
-    ) {
-    }
+    fn transform_changed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: Transform) {}
 
     fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: u32) {
         self.wl_tx.send(WaylandClientEvent::PaintRequest).unwrap();
     }
 
-    fn surface_enter(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &WlSurface,
-        output: &WlOutput,
-    ) {
+    fn surface_enter(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, output: &WlOutput) {
         self.current_output = output.clone().into();
     }
 
-    fn surface_leave(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &WlSurface,
-        _: &WlOutput,
-    ) {
-    }
+    fn surface_leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: &WlOutput) {}
 }
 
 impl OutputHandler for WaylandClient {
@@ -687,9 +634,7 @@ impl LayerShellHandler for WaylandClient {
         _: u32,
     ) {
         self.wl_tx
-            .send(WaylandClientEvent::LayerShellConfigure(
-                layer_surface_configure,
-            ))
+            .send(WaylandClientEvent::LayerShellConfigure(layer_surface_configure))
             .unwrap();
     }
 }
@@ -709,42 +654,24 @@ impl SeatHandler for WaylandClient {
 
     fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat) {}
 
-    fn new_capability(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        seat: WlSeat,
-        capability: Capability,
-    ) {
-        if capability == Capability::Keyboard
-            && self.seat_state.get_keyboard(qh, &seat, None).is_err()
-        {
+    fn new_capability(&mut self, _: &Connection, qh: &QueueHandle<Self>, seat: WlSeat, capability: Capability) {
+        if capability == Capability::Keyboard && self.seat_state.get_keyboard(qh, &seat, None).is_err() {
             tracing::warn!("Failed to get keyboard capability");
         }
 
         if capability == Capability::Pointer && self.themed_pointer.is_none() {
             let surface = self.compositor_state.create_surface(qh);
-            match self.seat_state.get_pointer_with_theme(
-                qh,
-                &seat,
-                self.shm.wl_shm(),
-                surface,
-                ThemeSpec::default(),
-            ) {
+            match self
+                .seat_state
+                .get_pointer_with_theme(qh, &seat, self.shm.wl_shm(), surface, ThemeSpec::default())
+            {
                 Ok(pointer) => self.themed_pointer = Some(pointer),
                 Err(e) => tracing::warn!("Failed to get themed pointer: {:?}", e),
             }
         }
     }
 
-    fn remove_capability(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: WlSeat,
-        _: Capability,
-    ) {
-    }
+    fn remove_capability(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat, _: Capability) {}
 
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat) {}
 }
@@ -763,42 +690,17 @@ impl KeyboardHandler for WaylandClient {
         self.input_serial = Some(serial);
     }
 
-    fn leave(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &WlKeyboard,
-        _: &WlSurface,
-        _: u32,
-    ) {
-    }
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlKeyboard, _: &WlSurface, _: u32) {}
 
-    fn press_key(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &WlKeyboard,
-        serial: u32,
-        event: KeyEvent,
-    ) {
+    fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlKeyboard, serial: u32, event: KeyEvent) {
         self.input_serial = Some(serial);
-        if let Ok(event) = WaylandClientEvent::from_wl_key_event(event, true, false, self.modifiers)
-        {
+        if let Ok(event) = WaylandClientEvent::from_wl_key_event(event, true, false, self.modifiers) {
             self.wl_tx.send(event).unwrap()
         }
     }
 
-    fn release_key(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &WlKeyboard,
-        _: u32,
-        event: KeyEvent,
-    ) {
-        if let Ok(event) =
-            WaylandClientEvent::from_wl_key_event(event, false, false, self.modifiers)
-        {
+    fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlKeyboard, _: u32, event: KeyEvent) {
+        if let Ok(event) = WaylandClientEvent::from_wl_key_event(event, false, false, self.modifiers) {
             self.wl_tx.send(event).unwrap()
         }
     }
@@ -817,29 +719,15 @@ impl KeyboardHandler for WaylandClient {
         self.wl_tx.send(WaylandClientEvent::ModifierChange).unwrap();
     }
 
-    fn repeat_key(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &WlKeyboard,
-        _: u32,
-        event: KeyEvent,
-    ) {
-        if let Ok(event) = WaylandClientEvent::from_wl_key_event(event, true, true, self.modifiers)
-        {
+    fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlKeyboard, _: u32, event: KeyEvent) {
+        if let Ok(event) = WaylandClientEvent::from_wl_key_event(event, true, true, self.modifiers) {
             self.wl_tx.send(event).unwrap()
         }
     }
 }
 
 impl PointerHandler for WaylandClient {
-    fn pointer_frame(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &WlPointer,
-        events: &[PointerEvent],
-    ) {
+    fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlPointer, events: &[PointerEvent]) {
         for event in events {
             if let PointerEventKind::Press { serial, .. } = event.kind {
                 self.input_serial = Some(serial);
@@ -936,17 +824,8 @@ impl Dispatch<ExtForeignToplevelListV1, ()> for WaylandClient {
             Event::Toplevel { toplevel } => {
                 let id = toplevel.id().protocol_id();
                 let cosmic = state.toplevel_info.get_cosmic_toplevel(&toplevel, qh, id);
-                state.toplevels.insert(
-                    id,
-                    Toplevel {
-                        ext: toplevel,
-                        cosmic,
-                    },
-                );
-                state
-                    .wl_tx
-                    .send(WaylandClientEvent::TopLevelAdded(id))
-                    .unwrap();
+                state.toplevels.insert(id, Toplevel { ext: toplevel, cosmic });
+                state.wl_tx.send(WaylandClientEvent::TopLevelAdded(id)).unwrap();
             }
             Event::Finished => {
                 for (_, toplevel) in state.toplevels.drain() {
@@ -1019,10 +898,7 @@ impl Dispatch<ZcosmicToplevelHandleV1, u32> for WaylandClient {
         // of which window is active counts as an activation.
         if is_active && state.active_toplevel != Some(*id) {
             state.active_toplevel = Some(*id);
-            state
-                .wl_tx
-                .send(WaylandClientEvent::TopLevelActivated(*id))
-                .unwrap();
+            state.wl_tx.send(WaylandClientEvent::TopLevelActivated(*id)).unwrap();
         }
     }
 }
@@ -1076,8 +952,7 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, u32> for WaylandClient {
                     return;
                 };
 
-                let Ok((buffer, _)) = state.pool.create_buffer(width, height, width * 4, format)
-                else {
+                let Ok((buffer, _)) = state.pool.create_buffer(width, height, width * 4, format) else {
                     tracing::error!("could not create capture buffer from pool");
                     state.end_capture(id);
                     return;

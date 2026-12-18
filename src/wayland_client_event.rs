@@ -53,17 +53,12 @@ impl WaylandClientEvent {
         }
     }
 
-    pub fn from_wl_pointer_events(
-        pointer_events: &[PointerEvent],
-        modifiers: Modifiers,
-    ) -> anyhow::Result<Self> {
+    pub fn from_wl_pointer_events(pointer_events: &[PointerEvent], modifiers: Modifiers) -> anyhow::Result<Self> {
         let modifiers = Self::to_egui_modifier(modifiers);
         let events: Vec<_> = pointer_events
             .iter()
             .filter_map(|event| match event.kind {
-                PointerEventKind::Motion { .. } => Some(egui::Event::PointerMoved(
-                    Self::to_egui_pos2(event.position),
-                )),
+                PointerEventKind::Motion { .. } => Some(egui::Event::PointerMoved(Self::to_egui_pos2(event.position))),
                 PointerEventKind::Press { button, .. } => Some(egui::Event::PointerButton {
                     pos: Self::to_egui_pos2(event.position),
                     button: Self::to_egui_button(button),
@@ -135,8 +130,16 @@ mod tests {
     use super::*;
 
     fn key(keysym: Keysym, utf8: &str, alt: bool) -> Vec<egui::Event> {
-        let event = KeyEvent { time: 0, raw_code: 0, keysym, utf8: Some(utf8.into()) };
-        let modifiers = Modifiers { alt, ..Default::default() };
+        let event = KeyEvent {
+            time: 0,
+            raw_code: 0,
+            keysym,
+            utf8: Some(utf8.into()),
+        };
+        let modifiers = Modifiers {
+            alt,
+            ..Default::default()
+        };
         match WaylandClientEvent::from_wl_key_event(event, true, false, modifiers) {
             Ok(WaylandClientEvent::Egui(events)) => events,
             _ => Vec::new(),
@@ -144,7 +147,13 @@ mod tests {
     }
 
     fn is_backtick(events: &[egui::Event]) -> bool {
-        matches!(events, [egui::Event::Key { key: egui::Key::Backtick, .. }])
+        matches!(
+            events,
+            [egui::Event::Key {
+                key: egui::Key::Backtick,
+                ..
+            }]
+        )
     }
 
     #[test]

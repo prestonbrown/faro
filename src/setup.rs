@@ -149,9 +149,9 @@ pub fn unbind(existing: &str) -> Option<String> {
     let kept: Vec<&str> = existing
         .lines()
         .filter(|line| {
-            let ours = [NEXT_ACTION, PREVIOUS_ACTION].iter().any(|a| {
-                find_action(&[line], a).is_some_and(|(_, v)| classify(Some(v)) == Existing::Faro)
-            });
+            let ours = [NEXT_ACTION, PREVIOUS_ACTION]
+                .iter()
+                .any(|a| find_action(&[line], a).is_some_and(|(_, v)| classify(Some(v)) == Existing::Faro));
             removed |= ours;
             !ours
         })
@@ -162,9 +162,11 @@ pub fn unbind(existing: &str) -> Option<String> {
 /// An XDG base directory: the variable if it holds an absolute path, else
 /// `$HOME/<fallback>` (the spec says to ignore empty or relative values).
 fn xdg_dir(var: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>, fallback: &str) -> Option<PathBuf> {
-    var.map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| home.map(PathBuf::from).filter(|h| h.is_absolute()).map(|h| h.join(fallback)))
+    var.map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| {
+        home.map(PathBuf::from)
+            .filter(|h| h.is_absolute())
+            .map(|h| h.join(fallback))
+    })
 }
 
 pub(crate) fn config_home() -> Option<PathBuf> {
@@ -172,7 +174,11 @@ pub(crate) fn config_home() -> Option<PathBuf> {
 }
 
 fn state_home() -> Option<PathBuf> {
-    xdg_dir(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"), ".local/state")
+    xdg_dir(
+        std::env::var_os("XDG_STATE_HOME"),
+        std::env::var_os("HOME"),
+        ".local/state",
+    )
 }
 
 fn shortcuts_path() -> Option<PathBuf> {
@@ -188,8 +194,7 @@ fn marker_path() -> Option<PathBuf> {
 }
 
 fn is_cosmic() -> bool {
-    std::env::var("XDG_CURRENT_DESKTOP")
-        .is_ok_and(|d| d.split(':').any(|p| p.eq_ignore_ascii_case("cosmic")))
+    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.split(':').any(|p| p.eq_ignore_ascii_case("cosmic")))
 }
 
 /// Writes `contents` to `path`, keeping one backup of what was there.
@@ -247,9 +252,14 @@ pub fn install_with(exe: &Path) -> anyhow::Result<InstallReport> {
 
 fn install_at(exe: &Path, paths: &SetupPaths) -> anyhow::Result<InstallReport> {
     let (next, previous) = binding_commands(exe);
-    let path = paths.shortcuts.as_ref().ok_or_else(|| anyhow::anyhow!("no home directory"))?;
+    let path = paths
+        .shortcuts
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("no home directory"))?;
     let existing = fs::read_to_string(path).ok();
-    let mut report = InstallReport { alt_tab_taken_by_other: false };
+    let mut report = InstallReport {
+        alt_tab_taken_by_other: false,
+    };
     match bind(existing.as_deref(), &next, &previous) {
         BindResult::Write(contents) => {
             write_with_backup(path, &contents)?;
@@ -303,7 +313,10 @@ pub fn uninstall() -> anyhow::Result<()> {
     if let Some(autostart) = user_autostart_path() {
         if Path::new(SYSTEM_AUTOSTART).exists() {
             // Hides the package's entry for this user (XDG autostart spec).
-            write_with_backup(&autostart, "[Desktop Entry]\nType=Application\nName=Faro\nHidden=true\n")?;
+            write_with_backup(
+                &autostart,
+                "[Desktop Entry]\nType=Application\nName=Faro\nHidden=true\n",
+            )?;
         } else if autostart.exists() {
             fs::remove_file(&autostart)?;
         }
@@ -421,7 +434,10 @@ mod tests {
     fn keeps_other_entries_and_adds_a_missing_comma() {
         let existing = "{\n    Terminal: \"ghostty\"\n}\n";
         let out = written(bind(Some(existing), NEXT, PREV));
-        assert!(out.starts_with("{\n    Terminal: \"ghostty\",\n    WindowSwitcher: "), "{out}");
+        assert!(
+            out.starts_with("{\n    Terminal: \"ghostty\",\n    WindowSwitcher: "),
+            "{out}"
+        );
         assert!(out.trim_end().ends_with('}'));
     }
 
@@ -459,8 +475,14 @@ mod tests {
     #[test]
     fn empty_or_relative_xdg_values_fall_back_to_home() {
         let home = Some("/home/u".into());
-        assert_eq!(xdg_dir(Some("".into()), home.clone(), ".config"), Some("/home/u/.config".into()));
-        assert_eq!(xdg_dir(Some("rel".into()), home.clone(), ".config"), Some("/home/u/.config".into()));
+        assert_eq!(
+            xdg_dir(Some("".into()), home.clone(), ".config"),
+            Some("/home/u/.config".into())
+        );
+        assert_eq!(
+            xdg_dir(Some("rel".into()), home.clone(), ".config"),
+            Some("/home/u/.config".into())
+        );
         assert_eq!(xdg_dir(Some("/x".into()), home, ".config"), Some("/x".into()));
         assert_eq!(xdg_dir(None, Some("".into()), ".config"), None);
     }

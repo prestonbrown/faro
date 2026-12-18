@@ -1,8 +1,8 @@
+use clap::{ArgGroup, Parser, Subcommand};
 use faro::{
     daemon::Daemon,
-    ipc::{FaroIpc, Direction, IpcCommand, Modifier, Style},
+    ipc::{Direction, FaroIpc, IpcCommand, Modifier, Style},
 };
-use clap::{ArgGroup, Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(version, about, long_about = None)]
@@ -76,18 +76,16 @@ async fn main() {
                 tracing::info!("Exiting: {}", err);
             }
         }
-        Commands::Bind => {
-            match faro::setup::install() {
-                Ok(report) if report.alt_tab_taken_by_other => {
-                    println!("Alt+Tab is bound to another program and was left alone. Faro starts at login.")
-                }
-                Ok(_) => println!("Alt+Tab opens Faro. Faro starts at login."),
-                Err(err) => {
-                    eprintln!("faro bind: {err:#}");
-                    std::process::exit(1);
-                }
+        Commands::Bind => match faro::setup::install() {
+            Ok(report) if report.alt_tab_taken_by_other => {
+                println!("Alt+Tab is bound to another program and was left alone. Faro starts at login.")
             }
-        }
+            Ok(_) => println!("Alt+Tab opens Faro. Faro starts at login."),
+            Err(err) => {
+                eprintln!("faro bind: {err:#}");
+                std::process::exit(1);
+            }
+        },
         Commands::Settings => open_settings().await,
         Commands::Unbind => {
             if let Err(err) = faro::setup::uninstall() {
@@ -119,11 +117,7 @@ async fn main() {
 
             match FaroIpc::send_command(IpcCommand::Show {
                 direction,
-                modifiers: if *stay_open {
-                    Vec::new()
-                } else {
-                    modifiers_held.clone()
-                },
+                modifiers: if *stay_open { Vec::new() } else { modifiers_held.clone() },
                 style: *style,
             })
             .await

@@ -168,7 +168,11 @@ impl ClosedWindow {
     }
 
     pub fn title(&self) -> &str {
-        if self.title.is_empty() { &self.app_id } else { &self.title }
+        if self.title.is_empty() {
+            &self.app_id
+        } else {
+            &self.title
+        }
     }
 
     fn matches(&self, query: &str) -> bool {
@@ -498,7 +502,11 @@ impl LayoutResult<'_> {
     /// The 1-9 badge of the window at `position`: its place among the windows.
     pub fn number_badge(&self, position: usize) -> Option<usize> {
         self.window(position)?;
-        let number = self.entries[..position].iter().filter(|e| matches!(e, Entry::Window(_))).count() + 1;
+        let number = self.entries[..position]
+            .iter()
+            .filter(|e| matches!(e, Entry::Window(_)))
+            .count()
+            + 1;
         (number <= 9).then_some(number)
     }
 
@@ -579,7 +587,11 @@ pub fn spring(position: f32, velocity: f32, target: f32, dt: f32) -> (f32, f32) 
         x += v * h;
         left -= h;
     }
-    if (target - x).abs() < 0.002 && v.abs() < 0.05 { (target, 0.0) } else { (x, v) }
+    if (target - x).abs() < 0.002 && v.abs() < 0.05 {
+        (target, 0.0)
+    } else {
+        (x, v)
+    }
 }
 
 impl GuiState {
@@ -647,7 +659,10 @@ impl GuiState {
         // While searching, a pinned app whose window already matched would
         // only repeat it.
         let repeats_a_match = |app: &PinnedApp| {
-            !query.is_empty() && shown_windows.iter().any(|&i| same_app(&self.items[i].app_id, &app.app_id))
+            !query.is_empty()
+                && shown_windows
+                    .iter()
+                    .any(|&i| same_app(&self.items[i].app_id, &app.app_id))
         };
         let pinned = (0..self.pinned.len())
             .filter(|&i| self.pinned[i].matches(query) && !repeats_a_match(&self.pinned[i]))
@@ -668,9 +683,7 @@ impl GuiState {
         Some(match self.selected_entry()? {
             Entry::Window(i) => SelectionKey::Window(self.items[i].id),
             Entry::Pinned(i) => SelectionKey::Pinned(self.pinned[i].app_id.clone()),
-            Entry::Closed(i) => {
-                SelectionKey::Closed(self.closed[i].app_id.clone(), self.closed[i].title.clone())
-            }
+            Entry::Closed(i) => SelectionKey::Closed(self.closed[i].app_id.clone(), self.closed[i].title.clone()),
         })
     }
 
@@ -678,9 +691,7 @@ impl GuiState {
         self.entries.iter().position(|&entry| match (entry, key) {
             (Entry::Window(i), SelectionKey::Window(id)) => self.items[i].id == *id,
             (Entry::Pinned(i), SelectionKey::Pinned(app_id)) => self.pinned[i].app_id == *app_id,
-            (Entry::Closed(i), SelectionKey::Closed(app_id, title)) => {
-                self.closed[i].is(app_id, title)
-            }
+            (Entry::Closed(i), SelectionKey::Closed(app_id, title)) => self.closed[i].is(app_id, title),
             _ => false,
         })
     }
@@ -748,8 +759,7 @@ impl GuiState {
     /// Drops the closed entry a window has just reopened.
     fn forget_reopened(&mut self, id: u32) {
         if let Some(item) = self.items.iter().find(|item| item.id == id) {
-            self.closed
-                .retain(|c| !c.is(&item.app_id, &item.title));
+            self.closed.retain(|c| !c.is(&item.app_id, &item.title));
         }
     }
 
@@ -772,9 +782,7 @@ impl GuiState {
                     title: item.title.clone(),
                     closed_at: Instant::now(),
                 };
-                state
-                    .closed
-                    .retain(|c| !c.is(&closed.app_id, &closed.title));
+                state.closed.retain(|c| !c.is(&closed.app_id, &closed.title));
                 state.closed.insert(0, closed);
                 state.closed.truncate(CLOSED_LIMIT);
             }
@@ -972,9 +980,7 @@ impl GuiState {
                     (self.selected_item + step) % count
                 }
             })
-            .find(|&index| {
-                matches!(self.entries[index], Entry::Window(i) if same_app(&self.items[i].app_id, app_id))
-            });
+            .find(|&index| matches!(self.entries[index], Entry::Window(i) if same_app(&self.items[i].app_id, app_id)));
         if let Some(index) = target {
             self.select_index(index);
         }
@@ -1044,7 +1050,8 @@ impl GuiState {
         }
         let target = self.selected_item as f32;
         if self.style() == Style::Carousel {
-            (self.selection_position, self.selection_velocity) = spring(self.selection_position, self.selection_velocity, target, dt);
+            (self.selection_position, self.selection_velocity) =
+                spring(self.selection_position, self.selection_velocity, target, dt);
         } else {
             self.selection_position = approach(self.selection_position, target, dt);
             self.selection_velocity = 0.0;
@@ -1062,7 +1069,9 @@ impl GuiState {
     }
 
     pub fn is_animating(&self) -> bool {
-        (self.open_progress < 1.0 && !self.held) || self.selection_position != self.selected_item as f32 || self.selection_velocity != 0.0
+        (self.open_progress < 1.0 && !self.held)
+            || self.selection_position != self.selected_item as f32
+            || self.selection_velocity != 0.0
     }
 
     pub fn set_hovered_item(&mut self, index: Option<usize>) {
@@ -1165,8 +1174,7 @@ impl GuiState {
             Vec2::new(content_width - Self::toolbar_width() - 8.0, p.search_height as f32),
         );
         let label = Pos2::new(padding + 2.0, padding + (p.search_height + p.items_vertical_gap) as f32);
-        let content_top =
-            padding + (p.search_height + p.items_vertical_gap + p.section_label_height) as f32;
+        let content_top = padding + (p.search_height + p.items_vertical_gap + p.section_label_height) as f32;
         (search_rect, label, content_top)
     }
 
@@ -1681,7 +1689,10 @@ mod tests {
         state.select_next_item();
         assert_eq!(state.get_selected_item_id(), Some(2));
         let start = Instant::now();
-        assert!(state.tick(start) || state.tick(start + Duration::from_millis(16)), "selection animates");
+        assert!(
+            state.tick(start) || state.tick(start + Duration::from_millis(16)),
+            "selection animates"
+        );
         run_ticks(&mut state, start, 32, 2000);
         assert_eq!(state.selection_position, state.selected_item as f32);
         assert_eq!(state.open_progress, 0.0);
@@ -1701,7 +1712,11 @@ mod tests {
         let reveal = start + Duration::from_millis(1000);
         state.tick(reveal);
         state.tick(reveal + Duration::from_millis(16));
-        assert!(state.open_progress > 0.0 && state.open_progress < 1.0, "{}", state.open_progress);
+        assert!(
+            state.open_progress > 0.0 && state.open_progress < 1.0,
+            "{}",
+            state.open_progress
+        );
         let animating = run_ticks(&mut state, reveal, 32, 1500);
         assert_eq!(state.open_progress, 1.0);
         assert!(!animating);
@@ -1802,7 +1817,12 @@ mod tests {
             let shown = layout.computed.item_rects.iter().filter(|r| r.is_positive()).count();
             assert_eq!(shown, 1, "{style:?}");
             assert!(
-                layout.computed.item_rects.iter().filter(|r| r.is_positive()).all(|r| r.max.y <= height as f32),
+                layout
+                    .computed
+                    .item_rects
+                    .iter()
+                    .filter(|r| r.is_positive())
+                    .all(|r| r.max.y <= height as f32),
                 "{style:?}"
             );
         }
@@ -1823,7 +1843,11 @@ mod tests {
         let shown = [Entry::Window(0), Entry::Window(2), Entry::Window(1)];
         let computed = state.rows_layout(&all, &shown, &width_of, &|_| 10, 100);
         for rect in &computed.item_rects {
-            assert!(rect.min.x >= 0.0 && rect.max.x <= computed.window_width as f32, "{rect:?} in {}", computed.window_width);
+            assert!(
+                rect.min.x >= 0.0 && rect.max.x <= computed.window_width as f32,
+                "{rect:?} in {}",
+                computed.window_width
+            );
         }
     }
 
@@ -1892,7 +1916,10 @@ mod tests {
         state.push_query("e");
         assert!(entry_list(&mut state).contains(&Entry::Pinned(1)));
         state.pop_query();
-        assert!(entry_list(&mut state).contains(&Entry::Pinned(0)), "without a search both show");
+        assert!(
+            entry_list(&mut state).contains(&Entry::Pinned(0)),
+            "without a search both show"
+        );
     }
 
     #[test]
@@ -1908,7 +1935,11 @@ mod tests {
                 state.update_item_app_id(100 + n, format!("closing{n}"));
                 state.remove_item(100 + n);
             }
-            state.set_pinned((0..3).map(|n| PinnedApp::new(format!("pin{n}"), format!("Pinned {n}"))).collect());
+            state.set_pinned(
+                (0..3)
+                    .map(|n| PinnedApp::new(format!("pin{n}"), format!("Pinned {n}")))
+                    .collect(),
+            );
             state.set_style_override(Some(style));
             state.set_monitor_width(2560);
             state.reset_selected_item();
@@ -1960,7 +1991,10 @@ mod tests {
         let layout = state.calculate_layout();
         let window = Rect::from_min_size(
             Pos2::ZERO,
-            Vec2::new(layout.computed.window_width as f32, layout.computed.window_height as f32),
+            Vec2::new(
+                layout.computed.window_width as f32,
+                layout.computed.window_height as f32,
+            ),
         );
         for rect in layout.computed.item_rects.iter().filter(|r| r.is_positive()) {
             assert!(window.contains_rect(*rect), "{style:?}: {rect:?} outside {window:?}");
@@ -1971,7 +2005,10 @@ mod tests {
             "{style:?}: the gear is the last toolbar button"
         );
         for (_, rect) in &layout.computed.toolbar_rects {
-            assert!(window.contains_rect(*rect), "{style:?}: toolbar {rect:?} outside {window:?}");
+            assert!(
+                window.contains_rect(*rect),
+                "{style:?}: toolbar {rect:?} outside {window:?}"
+            );
             if let Some(search) = layout.computed.search_rect {
                 assert!(!search.intersects(*rect), "{style:?}: toolbar overlaps search");
             }
@@ -2085,9 +2122,16 @@ mod tests {
     fn carousel_selected_card_is_larger_and_neighbors_stay_visible() {
         let w = 420.0 * 0.6 * 1.6 + 20.0;
         let half_width = |d: f32| carousel_card(d, 1.0).project(w / 2.0).0 - carousel_card(d, 1.0).project(0.0).0;
-        assert!((half_width(0.0) - 1.15 * w / 2.0).abs() < 0.5, "selected half width {}", half_width(0.0));
+        assert!(
+            (half_width(0.0) - 1.15 * w / 2.0).abs() < 0.5,
+            "selected half width {}",
+            half_width(0.0)
+        );
         let (_, height_scale) = carousel_card(0.0, 1.0).project(0.0);
-        assert!((height_scale - 1.15).abs() < 0.001, "selected height scale {height_scale}");
+        assert!(
+            (height_scale - 1.15).abs() < 0.001,
+            "selected height scale {height_scale}"
+        );
         assert_eq!(carousel_card(1.0, 1.0).grow, 1.0);
         assert_eq!(carousel_card(-2.0, 1.0).grow, 1.0);
         let halfway = carousel_card(0.5, 1.0).grow;
@@ -2165,7 +2209,15 @@ mod tests {
 
     #[test]
     fn closed_windows_keep_the_five_newest_first() {
-        let mut state = state_with(&[("w0", "a0"), ("w1", "a1"), ("w2", "a2"), ("w3", "a3"), ("w4", "a4"), ("w5", "a5"), ("w6", "a6")]);
+        let mut state = state_with(&[
+            ("w0", "a0"),
+            ("w1", "a1"),
+            ("w2", "a2"),
+            ("w3", "a3"),
+            ("w4", "a4"),
+            ("w5", "a5"),
+            ("w6", "a6"),
+        ]);
         for id in 0..7 {
             state.remove_item(id);
         }
@@ -2298,7 +2350,11 @@ mod tests {
         let mut state = state_with_sections(Style::Grid);
         state.select_index(1);
         assert_eq!(state.selected_entry(), Some(Entry::Pinned(1)));
-        state.set_pinned(vec![PinnedApp::new("new", "New"), PinnedApp::new("y", "Why"), PinnedApp::new("p", "Pee")]);
+        state.set_pinned(vec![
+            PinnedApp::new("new", "New"),
+            PinnedApp::new("y", "Why"),
+            PinnedApp::new("p", "Pee"),
+        ]);
         assert_eq!(state.selected_entry(), Some(Entry::Pinned(2)));
     }
 
@@ -2352,9 +2408,16 @@ mod tests {
             state.select_vertical(true);
             state.calculate_layout();
         }
-        assert!(matches!(state.selected_entry(), Some(Entry::Closed(_))), "{:?}", state.selected_entry());
+        assert!(
+            matches!(state.selected_entry(), Some(Entry::Closed(_))),
+            "{:?}",
+            state.selected_entry()
+        );
         state.select_vertical(false);
-        assert!(matches!(state.selected_entry(), Some(Entry::Window(_) | Entry::Pinned(_))));
+        assert!(matches!(
+            state.selected_entry(),
+            Some(Entry::Window(_) | Entry::Pinned(_))
+        ));
     }
 
     #[test]
@@ -2374,14 +2437,21 @@ mod tests {
     fn search_ranks_open_windows_then_pinned_then_closed() {
         let mut state = state_with(&[("Calc notes", "editor"), ("Files", "files"), ("old calc", "gone")]);
         state.remove_item(2);
-        state.set_pinned(vec![PinnedApp::new("org.gnome.Calculator", "Calculator"), PinnedApp::new("f", "Files")]);
+        state.set_pinned(vec![
+            PinnedApp::new("org.gnome.Calculator", "Calculator"),
+            PinnedApp::new("f", "Files"),
+        ]);
         state.set_style_override(Some(Style::Grid));
         state.push_query("CALC");
         assert_eq!(
             entry_list(&mut state),
             [Entry::Window(0), Entry::Pinned(0), Entry::Closed(0)]
         );
-        assert_eq!(state.selected_entry(), Some(Entry::Window(0)), "best match is the open window");
+        assert_eq!(
+            state.selected_entry(),
+            Some(Entry::Window(0)),
+            "best match is the open window"
+        );
     }
 
     #[test]
@@ -2399,7 +2469,11 @@ mod tests {
         state.pop_query();
         state.pop_query();
         state.pop_query();
-        assert_eq!(state.selected_entry(), Some(Entry::Window(0)), "empty search selects the first window");
+        assert_eq!(
+            state.selected_entry(),
+            Some(Entry::Window(0)),
+            "empty search selects the first window"
+        );
     }
 
     #[test]
@@ -2457,7 +2531,13 @@ mod tests {
         assert!(matches!(state.selected_entry(), Some(Entry::Closed(_))));
         let layout = state.calculate_layout();
         assert!(layout.computed.item_rects[layout.selected_item.unwrap()].is_positive());
-        assert!(layout.computed.section_labels.iter().any(|(_, s)| *s == Section::Closed));
+        assert!(
+            layout
+                .computed
+                .section_labels
+                .iter()
+                .any(|(_, s)| *s == Section::Closed)
+        );
     }
 
     #[test]
@@ -2474,8 +2554,14 @@ mod tests {
     fn preview_capture_size_keeps_aspect_within_limits() {
         let state = GuiState::default();
         assert_eq!(state.calculate_preview_size((1920, 1080)), (640, PREVIEW_HEIGHT));
-        assert_eq!(state.calculate_preview_size((5000, 500)), (PREVIEW_HEIGHT * 12 / 5, PREVIEW_HEIGHT));
-        assert_eq!(state.calculate_preview_size((300, 2000)), (PREVIEW_HEIGHT / 2, PREVIEW_HEIGHT));
+        assert_eq!(
+            state.calculate_preview_size((5000, 500)),
+            (PREVIEW_HEIGHT * 12 / 5, PREVIEW_HEIGHT)
+        );
+        assert_eq!(
+            state.calculate_preview_size((300, 2000)),
+            (PREVIEW_HEIGHT / 2, PREVIEW_HEIGHT)
+        );
     }
 
     fn ids_for(state: &mut GuiState, query: &str) -> Vec<u32> {
@@ -2504,7 +2590,13 @@ mod tests {
 
     #[test]
     fn words_split_on_punctuation() {
-        let mut state = state_with(&[("zzfoo", "a"), ("page | Foo", "b"), ("x-foo", "c"), ("a.foo", "d"), ("a \u{2014}foo", "e")]);
+        let mut state = state_with(&[
+            ("zzfoo", "a"),
+            ("page | Foo", "b"),
+            ("x-foo", "c"),
+            ("a.foo", "d"),
+            ("a \u{2014}foo", "e"),
+        ]);
         assert_eq!(ids_for(&mut state, "foo"), vec![1, 2, 3, 4, 0]);
     }
 

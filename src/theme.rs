@@ -97,7 +97,10 @@ fn parse_base_color(ron: &str) -> Option<Color32> {
 /// proportional font, keeping egui's bundled fonts as fallbacks.
 pub fn install_system_font(ctx: &egui::Context) {
     let font_file = |pattern: &str| -> Option<Vec<u8>> {
-        let output = Command::new("fc-match").args(["-f", "%{file}", pattern]).output().ok()?;
+        let output = Command::new("fc-match")
+            .args(["-f", "%{file}", pattern])
+            .output()
+            .ok()?;
         let path = String::from_utf8(output.stdout).ok()?;
         fs::read(path.trim()).ok()
     };
@@ -126,7 +129,9 @@ pub fn install_system_font(ctx: &egui::Context) {
         );
     } else {
         let proportional = fonts.families[&egui::FontFamily::Proportional].clone();
-        fonts.families.insert(egui::FontFamily::Name("bold".into()), proportional);
+        fonts
+            .families
+            .insert(egui::FontFamily::Name("bold".into()), proportional);
     }
     ctx.set_fonts(fonts);
 }

@@ -192,10 +192,7 @@ impl IconHelper {
 
     fn exec_stem(exec: &str) -> Option<String> {
         let token = exec.split_whitespace().next()?.trim_matches('"');
-        Path::new(token)
-            .file_stem()
-            .and_then(OsStr::to_str)
-            .map(str::to_owned)
+        Path::new(token).file_stem().and_then(OsStr::to_str).map(str::to_owned)
     }
 
     /// The icon name or path a window's app id maps to, via its desktop entry.
@@ -349,7 +346,11 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let write = |name: &str, extra: &str| {
             let path = dir.join(name);
-            fs::write(&path, format!("[Desktop Entry]\nType=Application\nName=App\nExec=app\n{extra}")).unwrap();
+            fs::write(
+                &path,
+                format!("[Desktop Entry]\nType=Application\nName=App\nExec=app\n{extra}"),
+            )
+            .unwrap();
             path
         };
         let shown = IconHelper::read_entry(&write("shown.desktop", "")).unwrap();

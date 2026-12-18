@@ -1,12 +1,7 @@
 //! The settings window's state changes, free of any UI toolkit: what each
 //! control edits, its limits, and how the pinned list and app picker behave.
 
-use std::{
-    fs,
-    os::unix::fs::MetadataExt,
-    path::PathBuf,
-    time::SystemTime,
-};
+use std::{fs, os::unix::fs::MetadataExt, path::PathBuf, time::SystemTime};
 
 use faro::{
     config_worker::{self, Config, RenderBackend},
@@ -133,7 +128,10 @@ impl NumField {
         match self {
             NumField::MaxWidth => (&["window", "max_width"], i64::from(config.window.max_width).into()),
             NumField::WindowPadding => (&["window", "padding"], i64::from(config.window.padding).into()),
-            NumField::WindowRadius => (&["window", "border_radius"], f64::from(config.window.border_radius).into()),
+            NumField::WindowRadius => (
+                &["window", "border_radius"],
+                f64::from(config.window.border_radius).into(),
+            ),
             NumField::GapHorizontal | NumField::GapVertical => {
                 let gap: toml_edit::Array = config.window.gap.iter().map(|g| i64::from(*g)).collect();
                 (&["window", "gap"], gap.into())
@@ -142,7 +140,10 @@ impl NumField {
             NumField::CardRadius => (&["item", "border_radius"], f64::from(config.item.border_radius).into()),
             NumField::BorderWidth => (&["item", "border_width"], i64::from(config.item.border_width).into()),
             NumField::IconSize => (&["item", "icon_size"], i64::from(config.item.icon_size).into()),
-            NumField::ThumbnailHeight => (&["item", "thumbnail_height"], i64::from(config.item.thumbnail_height).into()),
+            NumField::ThumbnailHeight => (
+                &["item", "thumbnail_height"],
+                i64::from(config.item.thumbnail_height).into(),
+            ),
             NumField::ShowDelay => (&["window", "show_delay"], i64::from(config.window.show_delay).into()),
         }
     }
@@ -172,7 +173,11 @@ impl WidthUnit {
 }
 
 pub fn width_unit(max_width: u32) -> WidthUnit {
-    if max_width <= 100 { WidthUnit::Percent } else { WidthUnit::Pixels }
+    if max_width <= 100 {
+        WidthUnit::Percent
+    } else {
+        WidthUnit::Pixels
+    }
 }
 
 pub const LAYOUT_NAMES: [&str; 6] = ["Grid", "Icons", "Strip", "List", "Carousel", "Fan"];
@@ -269,9 +274,7 @@ pub fn matching_apps<'a>(apps: &'a [AppChoice], query: &str, pinned: &[String]) 
     let mut found: Vec<&AppChoice> = apps
         .iter()
         .filter(|app| !pinned.contains(&app.app_id))
-        .filter(|app| {
-            app.name.to_lowercase().contains(&query) || app.app_id.to_lowercase().contains(&query)
-        })
+        .filter(|app| app.name.to_lowercase().contains(&query) || app.app_id.to_lowercase().contains(&query))
         .collect();
     found.sort_by_key(|app| app.name.to_lowercase());
     found
@@ -520,10 +523,19 @@ mod tests {
     }
 
     fn apps() -> Vec<AppChoice> {
-        [("org.mozilla.firefox", "Firefox"), ("kitty", "kitty"), ("org.gnome.Nautilus", "Files"), ("zed", "Zed")]
-            .into_iter()
-            .map(|(app_id, name)| AppChoice { app_id: app_id.into(), name: name.into(), icon: None })
-            .collect()
+        [
+            ("org.mozilla.firefox", "Firefox"),
+            ("kitty", "kitty"),
+            ("org.gnome.Nautilus", "Files"),
+            ("zed", "Zed"),
+        ]
+        .into_iter()
+        .map(|(app_id, name)| AppChoice {
+            app_id: app_id.into(),
+            name: name.into(),
+            icon: None,
+        })
+        .collect()
     }
 
     #[test]
@@ -543,7 +555,10 @@ mod tests {
     fn the_picker_hides_pinned_apps() {
         let apps = apps();
         let pinned = ids(&["kitty"]);
-        let names: Vec<_> = matching_apps(&apps, "", &pinned).iter().map(|a| a.app_id.clone()).collect();
+        let names: Vec<_> = matching_apps(&apps, "", &pinned)
+            .iter()
+            .map(|a| a.app_id.clone())
+            .collect();
         assert!(!names.contains(&"kitty".to_string()));
         assert_eq!(names.len(), 3);
     }
@@ -568,10 +583,16 @@ mod tests {
         assert_eq!(NumField::ThumbnailHeight.get(&config), 800);
 
         NumField::ThumbnailHeight.set(&mut config, 790);
-        assert_eq!(config.item.thumbnail_height, 790, "stepping down keeps counting from 800");
+        assert_eq!(
+            config.item.thumbnail_height, 790,
+            "stepping down keeps counting from 800"
+        );
         config.item.thumbnail_height = 800;
         NumField::ThumbnailHeight.set(&mut config, 900);
-        assert_eq!(config.item.thumbnail_height, 800, "the ceiling is lifted to the file's value, not beyond");
+        assert_eq!(
+            config.item.thumbnail_height, 800,
+            "the ceiling is lifted to the file's value, not beyond"
+        );
     }
 
     #[test]
@@ -608,7 +629,10 @@ mod tests {
         config.window.max_width = 1920;
         assert_eq!(NumField::MaxWidth.range(&config), (101, 10_000));
         NumField::MaxWidth.set(&mut config, 50);
-        assert_eq!(config.window.max_width, 101, "pixels never fall back into percent by stepping");
+        assert_eq!(
+            config.window.max_width, 101,
+            "pixels never fall back into percent by stepping"
+        );
     }
 
     #[test]
@@ -681,7 +705,10 @@ mod tests {
             assert_eq!(field.get(reread.config()), value, "{field:?} read back");
             let table: toml::Table = file.text().parse().unwrap();
             let (section, name) = key.split_once('.').unwrap();
-            assert!(table[section].as_table().unwrap().contains_key(name), "{field:?} wrote {key}");
+            assert!(
+                table[section].as_table().unwrap().contains_key(name),
+                "{field:?} wrote {key}"
+            );
         }
         let table: toml::Table = file.text().parse().unwrap();
         assert_eq!(table["window"]["gap"].as_array().unwrap().len(), 2);
@@ -702,7 +729,11 @@ mod tests {
         store.set_style(Style::Fan);
         store.set_backend(RenderBackend::Gl);
 
-        assert_eq!(file.text(), original, "nothing is written while the file cannot be loaded");
+        assert_eq!(
+            file.text(),
+            original,
+            "nothing is written while the file cannot be loaded"
+        );
         assert!(store.banner().is_some());
 
         fs::write(&file.0, "style = \"grid\"\npinned = [\"firefox\"]\n").unwrap();
@@ -722,7 +753,11 @@ mod tests {
         store.set_number(NumField::GapHorizontal, 15);
 
         let reread = file.store();
-        assert_eq!(reread.config().pinned, ["b", "a", "c"], "the pin added elsewhere survives");
+        assert_eq!(
+            reread.config().pinned,
+            ["b", "a", "c"],
+            "the pin added elsewhere survives"
+        );
         assert_eq!(reread.config().window.gap, [15, 40], "the other gap value survives");
     }
 
@@ -766,7 +801,11 @@ mod tests {
         assert!((1..=100).contains(&percent), "{percent}");
         store.set_number(NumField::MaxWidth, 70);
         store.set_width_unit(WidthUnit::Percent);
-        assert_eq!(file.store().config().window.max_width, 70, "choosing the current unit keeps the value");
+        assert_eq!(
+            file.store().config().window.max_width,
+            70,
+            "choosing the current unit keeps the value"
+        );
     }
 
     #[test]
@@ -795,11 +834,19 @@ mod tests {
         fs::write(&file.0, "pinned = [\"b\", \"c\"]\n").unwrap();
 
         store.pins(PinOp::Remove("c".into()));
-        assert_eq!(file.store().config().pinned, ["b"], "c goes, not whatever sits in row 3");
+        assert_eq!(
+            file.store().config().pinned,
+            ["b"],
+            "c goes, not whatever sits in row 3"
+        );
 
         store.pins(PinOp::Remove("a".into()));
         store.pins(PinOp::Up("zzz".into()));
-        assert_eq!(file.store().config().pinned, ["b"], "an app no longer pinned is left alone");
+        assert_eq!(
+            file.store().config().pinned,
+            ["b"],
+            "an app no longer pinned is left alone"
+        );
     }
 
     #[test]
@@ -811,7 +858,12 @@ mod tests {
         // What the daemon does: a new file renamed into place.
         let replacement = file.0.with_extension("new");
         fs::write(&replacement, "style = \"list\"\n").unwrap();
-        fs::File::options().write(true).open(&replacement).unwrap().set_modified(mtime).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&replacement)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
         fs::rename(&replacement, &file.0).unwrap();
 
         assert!(store.refresh_if_changed());
@@ -821,11 +873,22 @@ mod tests {
     #[test]
     fn icons_found_later_are_filled_in_by_app_id() {
         let mut apps = vec![
-            AppChoice { app_id: "a".into(), name: "A".into(), icon: None },
-            AppChoice { app_id: "b".into(), name: "B".into(), icon: None },
+            AppChoice {
+                app_id: "a".into(),
+                name: "A".into(),
+                icon: None,
+            },
+            AppChoice {
+                app_id: "b".into(),
+                name: "B".into(),
+                icon: None,
+            },
         ];
 
-        fill_icons(&mut apps, vec![("b".into(), Some(PathBuf::from("/icons/b.svg"))), ("zzz".into(), None)]);
+        fill_icons(
+            &mut apps,
+            vec![("b".into(), Some(PathBuf::from("/icons/b.svg"))), ("zzz".into(), None)],
+        );
 
         assert_eq!(apps[0].icon, None);
         assert_eq!(apps[1].icon, Some(PathBuf::from("/icons/b.svg")));

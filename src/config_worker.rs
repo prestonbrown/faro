@@ -158,11 +158,7 @@ pub fn save_style(path: &Path, style: Style) -> anyhow::Result<()> {
 /// file it points to is the one replaced, so the link stays, and the file
 /// keeps its permissions. Returns the metadata of the file as written, so
 /// the caller can tell its own write from a later one.
-pub fn set_config_value(
-    path: &Path,
-    keys: &[&str],
-    new: toml_edit::Value,
-) -> anyhow::Result<fs::Metadata> {
+pub fn set_config_value(path: &Path, keys: &[&str], new: toml_edit::Value) -> anyhow::Result<fs::Metadata> {
     let (last, parents) = keys.split_last().context("no key to set")?;
     edit_config(path, |doc| {
         // `TableLike` covers inline tables (`window = { padding = 30 }`) too.
@@ -256,9 +252,7 @@ impl ConfigHandle {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
 
         let Some(config_path) = config_file_path() else {
-            tracing::warn!(
-                "Config file location could not be determined (requires XDG_CONFIG_HOME or HOME)"
-            );
+            tracing::warn!("Config file location could not be determined (requires XDG_CONFIG_HOME or HOME)");
             return ConfigHandle {
                 config: Config::default(),
                 path: None,
@@ -337,11 +331,7 @@ impl ConfigHandle {
             }
         });
 
-        Self {
-            config,
-            event_rx,
-            path,
-        }
+        Self { config, event_rx, path }
     }
 
     pub fn get_config(&self) -> &Config {
@@ -525,7 +515,10 @@ mod tests {
         let dir = TempDir::new("trailing");
         fs::write(dir.file(), "style = \"grid\"  # my pick\n").unwrap();
         save_style(&dir.file(), Style::Strip).unwrap();
-        assert_eq!(fs::read_to_string(dir.file()).unwrap(), "style = \"strip\"  # my pick\n");
+        assert_eq!(
+            fs::read_to_string(dir.file()).unwrap(),
+            "style = \"strip\"  # my pick\n"
+        );
     }
 
     #[test]
@@ -560,7 +553,10 @@ mod tests {
 
         set_config_value(&dir.file(), &["window", "padding"], 12.into()).unwrap();
 
-        assert_eq!(fs::read_to_string(dir.file()).unwrap(), "[window]\npadding = 12  # tight\n");
+        assert_eq!(
+            fs::read_to_string(dir.file()).unwrap(),
+            "[window]\npadding = 12  # tight\n"
+        );
     }
 
     #[test]
@@ -612,7 +608,11 @@ mod tests {
 
         let now = fs::metadata(dir.file()).unwrap();
         assert_eq!((written.ino(), written.len()), (now.ino(), now.len()));
-        assert_ne!(written.ino(), before.ino(), "the file is replaced, not rewritten in place");
+        assert_ne!(
+            written.ino(),
+            before.ino(),
+            "the file is replaced, not rewritten in place"
+        );
     }
 
     #[test]

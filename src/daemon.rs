@@ -1,4 +1,8 @@
-use std::{collections::HashMap, mem, time::{Duration, Instant}};
+use std::{
+    collections::HashMap,
+    mem,
+    time::{Duration, Instant},
+};
 
 use anyhow::Context;
 use smithay_client_toolkit::reexports::client::{EventQueue, protocol::wl_shm::Format};
@@ -12,7 +16,7 @@ use crate::{
     config_worker::{ConfigEvent, ConfigHandle, RenderBackend},
     gui::{Gui, GuiEvent},
     image_resizer::ImageResizer,
-    ipc::{FaroIpc, Direction, IpcCommand, Modifier},
+    ipc::{Direction, FaroIpc, IpcCommand, Modifier},
     renderer::{Renderer, SoftwareRenderer, WgpuRenderer},
     timer::Timer,
     wayland_client::WaylandClient,
@@ -170,16 +174,14 @@ impl Daemon {
             self.wayland_client_q.flush()?;
 
             let Some(read_guard) = self.wayland_client_q.prepare_read() else {
-                self.wayland_client_q
-                    .dispatch_pending(&mut self.wayland_client)?;
+                self.wayland_client_q.dispatch_pending(&mut self.wayland_client)?;
                 continue;
             };
 
             // SAFETY: the descriptor is borrowed from `read_guard`, which every arm
             // below keeps alive until it has dropped `async_fd`, and the
             // connection keeps it open and unchanged meanwhile.
-            let async_fd = unsafe { AsyncFd::register(read_guard.connection_fd()) }
-                .map_err(std::io::Error::from)?;
+            let async_fd = unsafe { AsyncFd::register(read_guard.connection_fd()) }.map_err(std::io::Error::from)?;
 
             // A prepared read blocks every other reader of the connection, including
             // the GPU driver's swapchain, so every arm but the read releases it first.
@@ -470,8 +472,7 @@ impl Daemon {
         self.pending_repaint = true;
 
         trace!("repaint requested");
-        self.wayland_client
-            .request_paint(&self.wayland_client_q.handle());
+        self.wayland_client.request_paint(&self.wayland_client_q.handle());
 
         Ok(())
     }
@@ -603,8 +604,7 @@ impl Daemon {
         self.pending_repaint = false;
 
         tracing::trace!("PAINT COMPLETE");
-        self.renderer
-            .render(&mut self.wayland_client, &mut self.gui)?;
+        self.renderer.render(&mut self.wayland_client, &mut self.gui)?;
 
         // Keep frames coming while something is moving.
         if self.visible && self.gui.is_animating() {
@@ -615,9 +615,7 @@ impl Daemon {
         use smithay_client_toolkit::seat::pointer::CursorIcon;
         match self.gui.get_cursor_icon() {
             egui::CursorIcon::Default => self.wayland_client.request_cursor(CursorIcon::Default),
-            egui::CursorIcon::PointingHand => {
-                self.wayland_client.request_cursor(CursorIcon::Pointer)
-            }
+            egui::CursorIcon::PointingHand => self.wayland_client.request_cursor(CursorIcon::Pointer),
             _ => (),
         }
 

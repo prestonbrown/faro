@@ -32,7 +32,8 @@ and the config keys. Keep it in step when behavior changes.
 
 - CI gates, in order: `cargo fmt --all -- --check` (width 120, `rustfmt.toml`),
   `cargo clippy --locked --workspace --all-targets -- -D warnings`, and
-  `cargo test --locked --workspace`.
+  `cargo test --locked --workspace`. CI runs the Rust in `rust-toolchain.toml`, pinned to
+  this machine's system Rust so both see the same lints. Bump them together.
 - Running a dev build means replacing the live daemon on this desktop. Stop the running
   `faro daemon` first, then `cargo run -- daemon`. Restart the installed one when done.
   The user's session depends on Alt+Tab working.

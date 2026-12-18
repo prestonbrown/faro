@@ -405,7 +405,7 @@ pub struct LayoutComputed {
     /// as if it were this tall, so the search field stays put while
     /// `window_height` changes.
     pub full_height: u32,
-    /// The same with or without a search, so the search field holds still.
+    /// The same with or without a search, so the search field keeps its width.
     pub window_width: u32,
     pub search_rect: Option<Rect>,
     /// Where each section's heading goes, top to bottom. Empty when the style
@@ -1018,8 +1018,9 @@ impl GuiState {
         &self.layout_params
     }
 
-    /// Lays out the active style. Window size depends on every open window,
-    /// not just the search matches, so the panel holds still while typing.
+    /// Lays out the active style. The width depends on every open window, not
+    /// just the search matches; the grid, icons and list get shorter as a
+    /// search filters entries out.
     pub fn calculate_layout(&mut self) -> LayoutResult<'_> {
         let style = self.style();
         let mut computed = match style {
@@ -1093,9 +1094,9 @@ impl GuiState {
     }
 
     /// Search header over sections of centered rows. Each section has a
-    /// heading and rows of cells of one height. The window is sized for
-    /// `all_entries` (everything, unfiltered) so it holds still while
-    /// `shown_entries` change with the search.
+    /// heading and rows of cells of one height. The width fits `all_entries`
+    /// (everything, unfiltered) so it holds while `shown_entries` change with
+    /// the search; the height fits `shown_entries`.
     fn rows_layout(
         &self,
         all_entries: &[Entry],

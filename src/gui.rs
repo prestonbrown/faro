@@ -546,10 +546,9 @@ fn entry_view<'a>(layout: &'a LayoutResult, ctx: &DrawCtx, position: usize) -> O
     }
 }
 
-/// The small dot marking a pinned app that is running, at an icon's corner.
 /// Marks a pinned app that has an open window: a short bar under its icon,
 /// as docks do.
-fn draw_running_dot(painter: &Painter, icon: Rect, palette: Palette) {
+fn draw_running_bar(painter: &Painter, icon: Rect, palette: Palette) {
     let size = Vec2::new((icon.width() * 0.45).max(10.0), 3.5);
     let bar = Rect::from_center_size(pos2(icon.center().x, icon.max.y + 4.0), size);
     painter.rect_filled(bar, size.y / 2.0, palette.accent);
@@ -792,7 +791,7 @@ fn draw_compact_cell(ui: &Ui, painter: &Painter, ctx: &DrawCtx, layout: &LayoutR
     );
     paint_app_icon(ui, painter, ctx, view.app_id, view.label, icon, view.dimmed);
     if view.running {
-        draw_running_dot(painter, icon, palette);
+        draw_running_bar(painter, icon, palette);
     }
     let x = icon.max.x + 12.0;
     let width = (rect.max.x - x - p.item_padding as f32).max(0.0);
@@ -864,7 +863,7 @@ fn draw_icons(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, 
         } else if let Some(view) = entry_view(layout, ctx, position) {
             paint_app_icon(ui, painter, ctx, view.app_id, view.label, icon, view.dimmed);
             if view.running {
-                draw_running_dot(painter, icon, palette);
+                draw_running_bar(painter, icon, palette);
             }
             let color = if view.dimmed { palette.text_dim } else { palette.text };
             let rows = if view.detail.is_some() { 1 } else { 2 };
@@ -889,7 +888,6 @@ fn draw_caption(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx
         (true, None) => (String::new(), palette.text),
     };
     let title_job = text_job(&title, FontId::proportional(18.0), color, caption.width(), 1, Align::Center);
-    let title_job = highlight_match(title_job, layout.query, palette.accent);
     let title_rect = paint_text(ui, painter, pos2(caption.center().x, caption.min.y), title_job);
     if let Some(line) = secondary {
         let job = text_job(&line, FontId::proportional(14.0), palette.text_dim, caption.width(), 1, Align::Center);
@@ -948,7 +946,7 @@ fn draw_list(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, p
         } else if let Some(view) = entry_view(layout, ctx, position) {
             paint_app_icon(ui, painter, ctx, view.app_id, view.label, icon, view.dimmed);
             if view.running {
-                draw_running_dot(painter, icon, palette);
+                draw_running_bar(painter, icon, palette);
             }
             let color = if view.dimmed { palette.text_dim } else { palette.text };
             (view.label, view.detail.unwrap_or_default(), color)

@@ -14,7 +14,7 @@ use crate::icon_helper::IconHelper;
 /// Launches the app whose windows report `app_id`.
 pub fn launch_app(app_id: &str) -> anyhow::Result<()> {
     let entry = IconHelper::desktop_entry_for_app_id(app_id)
-        .with_context(|| format!("No installed app matches {app_id}."))?;
+        .with_context(|| format!("No installed app matches {app_id}"))?;
     launch_desktop_file(entry.path())
 }
 
@@ -28,7 +28,7 @@ pub fn report_failure(app_id: &str, err: &anyhow::Error) {
     let spawned = Command::new("notify-send")
         .args(["--app-name=Faro", "--icon=dialog-error"])
         .arg(format!("Could not start {name}"))
-        .arg(format!("{err:#}"))
+        .arg(notification_body(err))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -38,6 +38,13 @@ pub fn report_failure(app_id: &str, err: &anyhow::Error) {
             let _ = child.wait();
         });
     }
+}
+
+/// The error's causes as sentences, escaped for notification servers that
+/// read the body as markup.
+fn notification_body(err: &anyhow::Error) -> String {
+    let text: Vec<String> = err.chain().map(|cause| format!("{cause}.")).collect();
+    text.join(" ").replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 /// Terminals that can run a command, most preferred first, each with the
@@ -90,7 +97,7 @@ pub fn launch_desktop_file(path: &Path) -> anyhow::Result<()> {
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()
-        .with_context(|| format!("Could not run {}.", command.program))?;
+        .with_context(|| format!("Could not run {}", command.program))?;
     // Reaps the child when it exits so it doesn't linger as a zombie.
     std::thread::spawn(move || {
         let _ = child.wait();
@@ -117,20 +124,20 @@ impl LaunchCommand {
                 ..Default::default()
             },
         )
-        .with_context(|| format!("Could not read {}.", path.display()))?;
+        .with_context(|| format!("Could not read {}", path.display()))?;
         let section = ini
             .section(Some("Desktop Entry"))
-            .context("Its .desktop file has no [Desktop Entry] section.")?;
+            .context("Its .desktop file has no [Desktop Entry] section")?;
         let in_terminal = section.get("Terminal").is_some_and(|v| v.trim() == "true");
-        let exec = section.get("Exec").context("Its .desktop file has no Exec line.")?;
+        let exec = section.get("Exec").context("Its .desktop file has no Exec line")?;
         let mut words = parse_exec(exec);
         if in_terminal {
             let terminal = std::env::var("TERMINAL").ok();
-            let prefix = terminal_prefix(terminal.as_deref(), on_path).context("It needs a terminal, and none was found.")?;
+            let prefix = terminal_prefix(terminal.as_deref(), on_path).context("It needs a terminal, and none was found")?;
             words.splice(0..0, prefix);
         }
         let mut words = words.into_iter();
-        let program = words.next().context("Its .desktop file has an empty Exec line.")?;
+        let program = words.next().context("Its .desktop file has an empty Exec line")?;
         Ok(Self {
             program,
             args: words.collect(),
@@ -393,5 +400,11 @@ mod tests {
         assert_eq!(terminal_prefix(None, installed), Some(vec!["kitty".into()]));
         assert_eq!(terminal_prefix(None, |p| p == "gnome-terminal"), Some(vec!["gnome-terminal".into(), "--".into()]));
         assert_eq!(terminal_prefix(None, none), None);
+    }
+
+    #[test]
+    fn the_notification_reads_as_sentences_with_markup_escaped() {
+        let err = anyhow::anyhow!("No such file").context("Could not run a&b <x>");
+        assert_eq!(notification_body(&err), "Could not run a&amp;b &lt;x&gt;. No such file.");
     }
 }

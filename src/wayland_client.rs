@@ -398,8 +398,9 @@ impl WaylandClient {
         let surfaces = self.surfaces.as_mut().unwrap();
         surfaces.blur = blur;
         surfaces.layer_surface.set_size(width, height);
+        // The configure that answers this sets the logical size, once a
+        // buffer of the new size can be drawn.
         Self::place(&surfaces.layer_surface, top);
-        self.set_logical_size(width, height);
         self.surfaces.as_ref().unwrap().layer_surface.commit();
         Ok(())
     }

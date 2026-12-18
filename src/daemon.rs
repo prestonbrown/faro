@@ -900,8 +900,9 @@ mod tests {
     }
 
     #[test]
-    fn a_preview_that_changes_the_width_waits_while_open() {
+    fn a_preview_that_changes_either_dimension_waits_while_open() {
         assert_eq!(preview_action(true, Some([10, 10]), [20, 10]), PreviewAction::Hold);
+        assert_eq!(preview_action(true, Some([10, 10]), [10, 20]), PreviewAction::Hold);
         assert_eq!(preview_action(true, None, [20, 10]), PreviewAction::Hold);
     }
 

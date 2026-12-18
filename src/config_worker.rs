@@ -459,6 +459,7 @@ mod tests {
             &names()
         ));
     }
+
     #[test]
     fn faro_owns_exactly_the_top_level_keys_of_its_config() {
         let table = toml::Value::try_from(Config::default()).unwrap();

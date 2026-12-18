@@ -25,6 +25,7 @@ and the config keys. Keep it in step when behavior changes.
 - `src/ipc.rs`: the CLI-to-daemon socket under `$XDG_RUNTIME_DIR/faro/`.
 - `faro-settings/`: the settings window. `model.rs` holds its testable logic, and
   `main.rs` holds the view.
+- `tools/`: `vdesk.sh` and `race.sh`, live testing in a hidden session.
 - `packaging/`: `package.sh` builds the `.deb` and tarball into `dist/`. It also holds the
   desktop entry, the autostart entry, the icon, and postinst/postrm.
 
@@ -34,9 +35,14 @@ and the config keys. Keep it in step when behavior changes.
   `cargo clippy --locked --workspace --all-targets -- -D warnings`, and
   `cargo test --locked --workspace`. CI runs the Rust in `rust-toolchain.toml`, pinned to
   this machine's system Rust so both see the same lints. Bump them together.
-- Running a dev build means replacing the live daemon on this desktop. Stop the running
-  `faro daemon` first, then `cargo run -- daemon`. Restart the installed one when done.
-  The user's session depends on Alt+Tab working.
+- Never run a test daemon, `faro show` or a screenshot tool on the user's desktop unless
+  they agree to it for that test: the switcher takes the keyboard. Run live checks in the
+  hidden session: `tools/vdesk.sh <command>` starts a private cosmic-comp inside headless
+  sway, with its own runtime dir and config. Inside it, `WAYLAND_DISPLAY=wayland-1 grim
+  out.png` takes the screenshot, and `tools/race.sh <faro> <log> <cycles> [png]` stresses
+  show/hide. If it can't cover a check, leave the check undone and say so.
+- Leave the user's own `faro daemon` running; their Alt+Tab depends on it. Stop only
+  processes you started, by PID.
 - A visible change (layout, animation, settings window) gets a screenshot or recording of
   the running build. Unit tests can't show it.
 

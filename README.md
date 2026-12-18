@@ -83,6 +83,7 @@ WindowSwitcherPrevious: "/usr/bin/faro show --previous || cosmic-launcher shift-
 | Key | Action |
 |---|---|
 | Tab, Shift+Tab, arrow keys | Move the selection |
+| ` (with Alt held) | Next window of the same app; Shift+` goes back |
 | 1–9 | Select a window by its number |
 | Typing | Filter by window title or app ID |
 | Enter, or releasing Alt | Switch to the selected window |

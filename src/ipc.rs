@@ -24,12 +24,56 @@ pub enum Modifier {
     Super,
 }
 
+/// How the switcher lays out windows.
+#[derive(
+    Archive,
+    Serialize,
+    Deserialize,
+    serde::Serialize,
+    serde::Deserialize,
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    Eq,
+    PartialEq,
+    ValueEnum,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum Style {
+    /// Live thumbnails in rows
+    #[default]
+    Grid,
+    /// Large icons with titles
+    Icons,
+    /// One row of icons, title of the selection underneath
+    Strip,
+    /// Icons and titles, one window per row
+    List,
+    /// 3D cover flow with the selection facing you
+    Carousel,
+    /// Windows dealt like a hand of cards, with how long ago each was used
+    Fan,
+}
+
+impl Style {
+    pub const ALL: [Style; 6] = [
+        Style::Grid,
+        Style::Icons,
+        Style::Strip,
+        Style::List,
+        Style::Carousel,
+        Style::Fan,
+    ];
+}
+
 #[derive(Archive, Serialize, Deserialize, Debug)]
 pub enum IpcCommand {
     Ping,
     Show {
         direction: Option<Direction>,
         modifiers: Vec<Modifier>,
+        style: Option<Style>,
     },
     Hide,
 }

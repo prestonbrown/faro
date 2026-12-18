@@ -1,14 +1,21 @@
-use std::fmt::Debug;
+use std::{fmt::Debug, time::Instant};
 
 use crate::{
-    config_worker::Config, gui_state::GuiState, icon_helper::IconWorker,
-    image_resizer::ImageResizer, theme,
+    config_worker::Config,
+    draw::{Fill, warped_outline, warped_rounded_rect},
+    gui_state::{GuiState, Item, LayoutResult, metrics},
+    icon_helper::IconWorker,
+    image_resizer::ImageResizer,
+    ipc::Style,
+    theme::{self, Palette},
 };
 use egui::{
-    Align2, ClippedPrimitive, Color32, ColorImage, Context, CornerRadius, CursorIcon, Event,
-    FontFamily, FontId, FullOutput, Id, Image, Pos2, RawInput, Rect, Sense, Shadow, Stroke,
-    StrokeKind, TextureHandle, TexturesDelta, Vec2,
+    Align, Align2, ClippedPrimitive, Color32, ColorImage, Context, CornerRadius, CursorIcon, Event,
+    FontFamily, FontId, FullOutput, Id, Image, Painter, Pos2, RawInput, Rect, Sense, Shadow, Shape,
+    Stroke, StrokeKind, TextureHandle, TexturesDelta, Ui, Vec2,
     ahash::{HashMap, HashMapExt},
+    epaint::TextShape,
+    pos2,
     text::{LayoutJob, TextFormat, TextWrapping},
 };
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -16,6 +23,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 pub enum GuiEvent {
     ItemClicked(u32),
     CloseClicked(u32),
+    StyleChosen(Style),
     Dismissed,
 }
 
@@ -38,6 +46,9 @@ impl Debug for Gui {
         f.debug_struct("Gui").finish()
     }
 }
+
+/// Icons are decoded once at this size and scaled down per style.
+const ICON_TEXTURE_SIZE: u32 = 128;
 
 impl Gui {
     pub fn new(config: &Config) -> Self {
@@ -68,16 +79,19 @@ impl Gui {
             tokio::select! {
                 Some(event) = self.event_rx.recv() => return event.into(),
                 Some((app_id, icon_image)) = self.icon_worker.recv() => {
-                    let icon_size = self.state.get_params().icon_size;
-                    self.icon_resizer.resize_image(app_id, icon_image, (icon_size, icon_size));
+                    let size = ICON_TEXTURE_SIZE;
+                    self.icon_resizer.resize_image(app_id, icon_image, (size, size));
                 }
                 Some((app_id, icon_image)) = self.icon_resizer.recv() => {
                     let image_size = [icon_image.width() as usize, icon_image.height() as usize];
                     let color_image = ColorImage::from_rgba_unmultiplied(image_size, icon_image.buffer());
-
-                    let texture_handle = self.egui_ctx
-                        .load_texture(&app_id, color_image, Default::default());
+                    let options = egui::TextureOptions {
+                        mipmap_mode: Some(egui::TextureFilter::Linear),
+                        ..egui::TextureOptions::LINEAR
+                    };
+                    let texture_handle = self.egui_ctx.load_texture(&app_id, color_image, options);
                     self.icons.insert(app_id, texture_handle);
+                    self.state.mark_dirty();
                 }
             };
         }
@@ -105,14 +119,11 @@ impl Gui {
     pub fn get_first_item_id(&self) -> Option<u32> {
         self.state.get_first_item_id()
     }
-    pub fn update_item_preview(&mut self, id: u32, preview_rgba: &[u8], preview_width: u32) {
+    pub fn update_item_preview(&mut self, id: u32, preview_rgb: &[u8], preview_width: u32) {
         self.state.update_item_preview(
             id,
-            (preview_rgba, preview_width as usize),
-            |name, color_image| {
-                self.egui_ctx
-                    .load_texture(name, color_image, Default::default())
-            },
+            (preview_rgb, preview_width as usize),
+            |name, color_image, options| self.egui_ctx.load_texture(name, color_image, options),
         );
     }
 
@@ -140,6 +151,14 @@ impl Gui {
         self.state.select_next_item()
     }
 
+    pub fn set_style_override(&mut self, style: Option<Style>) {
+        self.state.set_style_override(style);
+    }
+
+    pub fn is_animating(&self) -> bool {
+        self.state.is_animating()
+    }
+
     pub fn corner_radius(&self) -> f32 {
         self.state.get_params().window_corner_radius
     }
@@ -149,6 +168,7 @@ impl Gui {
     }
 
     pub fn handle_events(&mut self, events: Vec<Event>) {
+        let style = self.state.style();
         for event in &events {
             match event {
                 Event::Text(text) => {
@@ -172,6 +192,8 @@ impl Gui {
                     egui::Key::Tab if modifiers.shift => self.state.select_previous_item(),
                     egui::Key::Tab | egui::Key::ArrowRight => self.state.select_next_item(),
                     egui::Key::ArrowLeft => self.state.select_previous_item(),
+                    egui::Key::ArrowDown if style == Style::List => self.state.select_next_item(),
+                    egui::Key::ArrowUp if style == Style::List => self.state.select_previous_item(),
                     egui::Key::ArrowDown => self.state.select_vertical(true),
                     egui::Key::ArrowUp => self.state.select_vertical(false),
                     egui::Key::Backspace => self.state.pop_query(),
@@ -206,22 +228,23 @@ impl Gui {
 
     fn build_ui(&mut self, raw_input: RawInput) -> FullOutput {
         let layout = self.state.calculate_layout();
-        let p = layout.params;
-        let palette = p.palette;
-        let mut hovered_item_updated = None;
-        let mut close_hovered = false;
+        let palette = layout.params.palette;
+        let ctx = DrawCtx {
+            icons: &self.icons,
+            events: &self.event_tx,
+            palette,
+            now: Instant::now(),
+        };
+        let mut pointer = PointerState::default();
 
         let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
+            ui.multiply_opacity(ease_out_cubic(layout.open_progress));
             let painter = ui.painter().clone();
+            let p = layout.params;
             let window_rect = Rect::from_min_size(
                 Pos2::ZERO,
-                Vec2::new(
-                    layout.computed.window_width as f32,
-                    layout.computed.window_height as f32,
-                ),
+                Vec2::new(layout.computed.window_width as f32, layout.computed.window_height as f32),
             );
-
-            // Panel: translucent fill over the compositor blur, hairline border.
             painter.rect(
                 window_rect.shrink(0.5),
                 p.window_corner_radius,
@@ -230,183 +253,35 @@ impl Gui {
                 StrokeKind::Inside,
             );
 
-            // Search field. It always has focus: typing filters right away.
-            let search = layout.computed.search_rect;
-            painter.rect(
-                search,
-                8.0,
-                palette.field,
-                Stroke::new(1.5, palette.accent.gamma_multiply(0.85)),
-                StrokeKind::Inside,
-            );
-            let text_font = FontId::proportional(18.0);
-            let text_pos = Pos2::new(search.min.x + 14.0, search.center().y);
-            let caret_x = if layout.query.is_empty() {
-                painter.text(text_pos, Align2::LEFT_CENTER, "Type to search", text_font.clone(), palette.text_dim);
-                text_pos.x
-            } else {
-                painter
-                    .text(text_pos, Align2::LEFT_CENTER, layout.query, text_font.clone(), palette.text)
-                    .max
-                    .x
-                    + 1.0
-            };
-            painter.line_segment(
-                [
-                    Pos2::new(caret_x, search.center().y - 10.0),
-                    Pos2::new(caret_x, search.center().y + 10.0),
-                ],
-                Stroke::new(1.5, palette.text),
-            );
-
-            let label = if layout.visible.is_empty() {
-                "No matching windows"
-            } else if layout.query.is_empty() {
-                "Open windows"
-            } else {
-                "Matching windows"
-            };
-            painter.text(
-                layout.computed.section_label_pos,
-                Align2::LEFT_TOP,
-                label,
-                FontId::new(17.0, FontFamily::Name("bold".into())),
-                palette.text,
-            );
-
-            for (position, (rect, &item_index)) in layout
-                .computed
-                .item_rects
-                .iter()
-                .zip(layout.visible)
-                .enumerate()
-            {
-                let item = &layout.items[item_index];
-                let rect = *rect;
-                let selected = layout.selected_item == Some(position);
-                let hovered = layout.hovered_item == Some(position);
-
-                let response = ui.interact(rect, Id::new(("card", item.id)), Sense::click());
-                if response.hovered() {
-                    hovered_item_updated = Some(position);
-                }
-
-                if selected {
-                    painter.add(
-                        Shadow {
-                            offset: [0, 0],
-                            blur: 18,
-                            spread: 1,
-                            color: palette.accent.gamma_multiply(0.45),
-                        }
-                        .as_shape(rect, p.item_corner_radius),
-                    );
-                }
-                let (fill, stroke) = if selected {
-                    (palette.card_hover, Stroke::new(p.item_stroke as f32, palette.accent))
-                } else if hovered {
-                    (palette.card_hover, Stroke::new(1.0, palette.text_dim.gamma_multiply(0.6)))
-                } else {
-                    (palette.card, Stroke::new(1.0, palette.card_border))
+            draw_toolbar(ui, &painter, &layout, &ctx, &mut pointer);
+            if let Some(search) = layout.computed.search_rect {
+                draw_search(&painter, search, layout.query, palette);
+            }
+            if let Some(pos) = layout.computed.section_label_pos {
+                let label = match (layout.visible.is_empty(), layout.query.is_empty()) {
+                    (true, _) => "No matching windows",
+                    (false, true) => "Open windows",
+                    (false, false) => "Matching windows",
                 };
-                painter.rect(rect, p.item_corner_radius, fill, stroke, StrokeKind::Inside);
+                painter.text(pos, Align2::LEFT_TOP, label, bold(17.0), palette.text);
+            }
 
-                let inner = rect.shrink(p.item_padding as f32);
-                let header = Rect::from_min_size(inner.min, Vec2::new(inner.width(), p.header_height as f32));
-                let mut x = header.min.x + 2.0;
-
-                if position < 9 {
-                    let badge = Rect::from_center_size(
-                        Pos2::new(x + 10.0, header.center().y - 2.0),
-                        Vec2::splat(20.0),
-                    );
-                    painter.rect_filled(badge, 4.0, palette.accent);
-                    painter.text(
-                        badge.center(),
-                        Align2::CENTER_CENTER,
-                        (position + 1).to_string(),
-                        FontId::new(14.0, FontFamily::Name("bold".into())),
-                        palette.on_accent,
-                    );
-                    x = badge.max.x + 8.0;
-                }
-
-                let icon_size = p.icon_size as f32;
-                if let Some(icon) = self.icons.get(item.get_app_id()) {
-                    let icon_rect = Rect::from_center_size(
-                        Pos2::new(x + icon_size / 2.0, header.center().y - 2.0),
-                        Vec2::splat(icon_size),
-                    );
-                    Image::from_texture((icon.id(), icon_rect.size())).paint_at(ui, icon_rect);
-                    x = icon_rect.max.x + 8.0;
-                }
-
-                let close_size = 22.0;
-                let title_right = if selected { header.max.x - close_size - 6.0 } else { header.max.x };
-                let title = ellipsized(
-                    item.get_title(),
-                    FontId::proportional(16.0),
-                    palette.text,
-                    (title_right - x).max(0.0),
-                );
-                let galley = ui.fonts_mut(|fonts| fonts.layout_job(title));
-                painter.galley(
-                    Pos2::new(x, header.center().y - 2.0 - galley.size().y / 2.0),
-                    galley,
-                    palette.text,
-                );
-
-                if selected {
-                    let close_rect = Rect::from_center_size(
-                        Pos2::new(header.max.x - close_size / 2.0, header.center().y - 2.0),
-                        Vec2::splat(close_size),
-                    );
-                    let close = ui.interact(close_rect, Id::new(("close", item.id)), Sense::click());
-                    if close.hovered() {
-                        close_hovered = true;
-                        painter.rect_filled(close_rect, 4.0, palette.text_dim.gamma_multiply(0.35));
-                    }
-                    let c = close_rect.center();
-                    let arm = 5.5;
-                    let stroke = Stroke::new(1.6, palette.text);
-                    painter.line_segment([c + Vec2::new(-arm, -arm), c + Vec2::new(arm, arm)], stroke);
-                    painter.line_segment([c + Vec2::new(-arm, arm), c + Vec2::new(arm, -arm)], stroke);
-                    if close.clicked() {
-                        self.event_tx.send(GuiEvent::CloseClicked(item.id)).unwrap();
-                    } else if response.clicked() {
-                        self.event_tx.send(GuiEvent::ItemClicked(item.id)).unwrap();
-                    }
-                } else if response.clicked() {
-                    self.event_tx.send(GuiEvent::ItemClicked(item.id)).unwrap();
-                }
-
-                let thumb_area = Rect::from_min_max(
-                    Pos2::new(inner.min.x, header.max.y),
-                    inner.max,
-                );
-                if let Some((handle, [width, height])) = item.get_preview() {
-                    let size = Vec2::new(*width as f32, *height as f32);
-                    let thumb = Rect::from_center_size(thumb_area.center(), size);
-                    Image::from_texture((handle.id(), size))
-                        .corner_radius(CornerRadius::same(p.preview_corner_radius as u8))
-                        .paint_at(ui, thumb);
-                } else {
-                    painter.rect_filled(thumb_area, p.preview_corner_radius, palette.field);
-                    if let Some(icon) = self.icons.get(item.get_app_id()) {
-                        let icon_rect = Rect::from_center_size(thumb_area.center(), Vec2::splat(48.0));
-                        Image::from_texture((icon.id(), icon_rect.size())).paint_at(ui, icon_rect);
-                    }
-                }
+            match layout.computed.style {
+                Style::Grid => draw_grid(ui, &painter, &layout, &ctx, &mut pointer),
+                Style::Icons => draw_icons(ui, &painter, &layout, &ctx, &mut pointer),
+                Style::Strip => draw_strip(ui, &painter, &layout, &ctx, &mut pointer),
+                Style::List => draw_list(ui, &painter, &layout, &ctx, &mut pointer),
+                Style::Carousel => draw_carousel(ui, &painter, &layout, &ctx, &mut pointer),
+                Style::Fan => draw_fan(ui, &painter, &layout, &ctx, &mut pointer),
             }
         });
 
-        self.cursor_icon = if hovered_item_updated.is_some() || close_hovered {
+        self.cursor_icon = if pointer.pointing {
             CursorIcon::PointingHand
         } else {
             CursorIcon::Default
         };
-
-        self.state.set_hovered_item(hovered_item_updated);
+        self.state.set_hovered_item(pointer.hovered_item);
 
         full_output
     }
@@ -419,17 +294,10 @@ impl Gui {
         &self.cursor_icon
     }
 
-    pub fn get_output(
-        &mut self,
-        width: f32,
-        height: f32,
-    ) -> (TexturesDelta, Vec<ClippedPrimitive>) {
-        // Build egui UI with collected events
+    pub fn get_output(&mut self, width: f32, height: f32) -> (TexturesDelta, Vec<ClippedPrimitive>) {
+        self.state.tick(Instant::now());
         let raw_input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(width, height),
-            )),
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))),
             focused: true,
             ..Default::default()
         };
@@ -444,14 +312,759 @@ impl Gui {
     }
 }
 
-/// A single-line layout job that ends in an ellipsis when wider than `max_width`.
-fn ellipsized(text: &str, font: FontId, color: Color32, max_width: f32) -> LayoutJob {
+/// What every style's drawing needs besides the layout.
+struct DrawCtx<'a> {
+    icons: &'a HashMap<String, TextureHandle>,
+    events: &'a UnboundedSender<GuiEvent>,
+    palette: Palette,
+    now: Instant,
+}
+
+impl DrawCtx<'_> {
+    fn send(&self, event: GuiEvent) {
+        self.events.send(event).unwrap();
+    }
+
+    fn icon(&self, item: &Item) -> Option<&TextureHandle> {
+        self.icons.get(item.get_app_id())
+    }
+}
+
+#[derive(Default)]
+struct PointerState {
+    hovered_item: Option<usize>,
+    pointing: bool,
+}
+
+fn bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("bold".into()))
+}
+
+fn ease_out_cubic(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}
+
+/// A layout job of at most `max_rows` lines that ends in an ellipsis when
+/// the text doesn't fit `max_width`.
+fn text_job(text: &str, font: FontId, color: Color32, max_width: f32, max_rows: usize, halign: Align) -> LayoutJob {
     let mut job = LayoutJob::single_section(text.to_owned(), TextFormat::simple(font, color));
     job.wrap = TextWrapping {
         max_width,
-        max_rows: 1,
-        break_anywhere: true,
+        max_rows,
+        break_anywhere: max_rows == 1,
         overflow_character: Some('…'),
     };
+    job.halign = halign;
     job
+}
+
+/// Lays out and paints text; `pos` is the top left, or the top center for
+/// `Align::Center`.
+fn paint_text(ui: &Ui, painter: &Painter, pos: Pos2, job: LayoutJob) -> Rect {
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let rect = galley.rect.translate(pos.to_vec2());
+    painter.galley(pos, galley, Color32::WHITE);
+    rect
+}
+
+/// "just now", "4m", "2h", "3d"; empty if the window hasn't been used since
+/// the daemon started.
+fn age_label(last_active: Option<Instant>, now: Instant) -> String {
+    let Some(at) = last_active else {
+        return String::new();
+    };
+    let secs = now.saturating_duration_since(at).as_secs();
+    match secs {
+        0..60 => "just now".to_owned(),
+        60..3600 => format!("{}m", secs / 60),
+        3600..86400 => format!("{}h", secs / 3600),
+        _ => format!("{}d", secs / 86400),
+    }
+}
+
+fn age_sentence(last_active: Option<Instant>, now: Instant) -> String {
+    let Some(at) = last_active else {
+        return "Not used since the switcher started".to_owned();
+    };
+    let secs = now.saturating_duration_since(at).as_secs();
+    let plural = |n: u64, unit: &str| format!("Used {n} {unit}{} ago", if n == 1 { "" } else { "s" });
+    match secs {
+        0..60 => "Used just now".to_owned(),
+        60..3600 => plural(secs / 60, "minute"),
+        3600..86400 => plural(secs / 3600, "hour"),
+        _ => plural(secs / 86400, "day"),
+    }
+}
+
+fn paint_icon(ui: &Ui, icon: &TextureHandle, rect: Rect) {
+    Image::from_texture((icon.id(), rect.size())).paint_at(ui, rect);
+}
+
+/// The item's icon, or a rounded tile with its initial when it has none.
+fn paint_icon_or_initial(ui: &Ui, painter: &Painter, ctx: &DrawCtx, item: &Item, rect: Rect) {
+    if let Some(icon) = ctx.icon(item) {
+        paint_icon(ui, icon, rect);
+        return;
+    }
+    painter.rect_filled(rect, rect.width() * 0.22, ctx.palette.accent.gamma_multiply(0.35));
+    let initial: String = item.get_title().chars().take(1).flat_map(char::to_uppercase).collect();
+    painter.text(rect.center(), Align2::CENTER_CENTER, initial, bold(rect.height() * 0.5), ctx.palette.text);
+}
+
+fn draw_badge(painter: &Painter, center: Pos2, number: usize, palette: Palette) {
+    let badge = Rect::from_center_size(center, Vec2::splat(20.0));
+    painter.rect_filled(badge, 4.0, palette.accent);
+    painter.text(badge.center(), Align2::CENTER_CENTER, number.to_string(), bold(14.0), palette.on_accent);
+}
+
+fn draw_search(painter: &Painter, search: Rect, query: &str, palette: Palette) {
+    painter.rect(
+        search,
+        8.0,
+        palette.field,
+        Stroke::new(1.5, palette.accent.gamma_multiply(0.85)),
+        StrokeKind::Inside,
+    );
+    let font = FontId::proportional(18.0);
+    let text_pos = Pos2::new(search.min.x + 14.0, search.center().y);
+    let caret_x = if query.is_empty() {
+        painter.text(text_pos, Align2::LEFT_CENTER, "Type to search", font, palette.text_dim);
+        text_pos.x
+    } else {
+        painter.text(text_pos, Align2::LEFT_CENTER, query, font, palette.text).max.x + 1.0
+    };
+    painter.line_segment(
+        [pos2(caret_x, search.center().y - 11.0), pos2(caret_x, search.center().y + 11.0)],
+        Stroke::new(1.5, palette.text),
+    );
+}
+
+/// Registers a click target for a visible item; returns whether it is hovered.
+fn item_target(ui: &Ui, ctx: &DrawCtx, pointer: &mut PointerState, rect: Rect, position: usize, item: &Item) -> bool {
+    let response = ui.interact(rect, Id::new(("item", item.id)), Sense::click());
+    if response.clicked() {
+        ctx.send(GuiEvent::ItemClicked(item.id));
+    }
+    if response.hovered() {
+        pointer.hovered_item = Some(position);
+        pointer.pointing = true;
+    }
+    response.hovered()
+}
+
+/// The selection highlight's rect, sliding between cards as the selection
+/// position animates.
+fn highlight_rect(layout: &LayoutResult) -> Option<Rect> {
+    let rects = &layout.computed.item_rects;
+    let position = layout.selection_position.max(0.0);
+    let (from, to) = (position.floor() as usize, position.ceil() as usize);
+    let a = rects.get(from).filter(|r| r.is_positive())?;
+    let b = rects.get(to).filter(|r| r.is_positive()).unwrap_or(a);
+    let t = position - from as f32;
+    Some(Rect::from_min_max(a.min.lerp(b.min, t), a.max.lerp(b.max, t)))
+}
+
+fn draw_highlight_glow(painter: &Painter, rect: Rect, radius: f32, palette: Palette) {
+    painter.add(
+        Shadow {
+            offset: [0, 0],
+            blur: 18,
+            spread: 1,
+            color: palette.accent.gamma_multiply(0.45),
+        }
+        .as_shape(rect, radius),
+    );
+}
+
+fn draw_toolbar(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, pointer: &mut PointerState) {
+    let palette = ctx.palette;
+    for (style, rect) in &layout.computed.toolbar_rects {
+        let response = ui.interact(*rect, Id::new(("style", *style as u8)), Sense::click());
+        let active = *style == layout.computed.style;
+        if response.hovered() {
+            pointer.pointing = true;
+        }
+        let fill = if response.hovered() { palette.card_hover } else { Color32::TRANSPARENT };
+        let stroke = if active {
+            Stroke::new(1.5, palette.accent)
+        } else {
+            Stroke::new(1.0, palette.card_border)
+        };
+        painter.rect(*rect, 7.0, fill, stroke, StrokeKind::Inside);
+        let color = if active { palette.accent } else { palette.text_dim };
+        draw_style_glyph(painter, *style, rect.shrink(8.0), color);
+        if response.clicked() && !active {
+            ctx.send(GuiEvent::StyleChosen(*style));
+        }
+    }
+}
+
+/// A small line drawing of each style for its toolbar button.
+fn draw_style_glyph(painter: &Painter, style: Style, r: Rect, color: Color32) {
+    let stroke = Stroke::new(1.4, color);
+    let cell = |x: f32, y: f32, w: f32, h: f32| {
+        Rect::from_min_size(pos2(r.min.x + x * r.width(), r.min.y + y * r.height()), Vec2::new(w * r.width(), h * r.height()))
+    };
+    match style {
+        Style::Grid => {
+            for (x, y) in [(0.0, 0.0), (0.55, 0.0), (0.0, 0.55), (0.55, 0.55)] {
+                painter.rect_stroke(cell(x, y, 0.45, 0.45), 1.5, stroke, StrokeKind::Inside);
+            }
+        }
+        Style::Icons => {
+            for (x, y) in [(0.15, 0.25), (0.5, 0.25), (0.85, 0.25), (0.15, 0.75), (0.5, 0.75), (0.85, 0.75)] {
+                painter.circle_filled(pos2(r.min.x + x * r.width(), r.min.y + y * r.height()), 1.9, color);
+            }
+        }
+        Style::Strip => {
+            for x in [0.0, 0.36, 0.72] {
+                painter.rect_stroke(cell(x, 0.3, 0.28, 0.4), 1.5, stroke, StrokeKind::Inside);
+            }
+        }
+        Style::List => {
+            for y in [0.15, 0.5, 0.85] {
+                let y = r.min.y + y * r.height();
+                painter.circle_filled(pos2(r.min.x + 1.5, y), 1.5, color);
+                painter.line_segment([pos2(r.min.x + 5.0, y), pos2(r.max.x, y)], stroke);
+            }
+        }
+        Style::Carousel => {
+            painter.rect_stroke(cell(0.28, 0.1, 0.44, 0.8), 1.5, stroke, StrokeKind::Inside);
+            for (inner, outer) in [(0.2, 0.0), (0.8, 1.0)] {
+                let (xi, xo) = (r.min.x + inner * r.width(), r.min.x + outer * r.width());
+                painter.line_segment([pos2(xi, r.min.y + 0.25 * r.height()), pos2(xo, r.min.y + 0.15 * r.height())], stroke);
+                painter.line_segment([pos2(xi, r.min.y + 0.75 * r.height()), pos2(xo, r.min.y + 0.85 * r.height())], stroke);
+                painter.line_segment([pos2(xo, r.min.y + 0.15 * r.height()), pos2(xo, r.min.y + 0.85 * r.height())], stroke);
+            }
+        }
+        Style::Fan => {
+            let pivot = pos2(r.center().x, r.max.y + r.height() * 0.6);
+            for angle in [-24.0f32, 0.0, 24.0] {
+                let a = angle.to_radians();
+                let map = |p: Pos2| {
+                    let v = p - pivot;
+                    pivot + Vec2::new(v.x * a.cos() - v.y * a.sin(), v.x * a.sin() + v.y * a.cos())
+                };
+                let card = Rect::from_center_size(pos2(r.center().x, r.min.y + r.height() * 0.42), Vec2::new(r.width() * 0.42, r.height() * 0.8));
+                painter.add(warped_outline(card, 1.5, &map, stroke));
+            }
+        }
+    }
+}
+
+/// A grid card: header (badge, icon, title, close button) over a thumbnail.
+fn draw_card(
+    ui: &Ui,
+    painter: &Painter,
+    ctx: &DrawCtx,
+    layout: &LayoutResult,
+    rect: Rect,
+    position: usize,
+    item: &Item,
+    hovered: bool,
+) {
+    let p = layout.params;
+    let palette = ctx.palette;
+    let selected = layout.selected_item == Some(position);
+    let (fill, stroke) = if selected || hovered {
+        (palette.card_hover, Stroke::new(1.0, palette.text_dim.gamma_multiply(0.6)))
+    } else {
+        (palette.card, Stroke::new(1.0, palette.card_border))
+    };
+    painter.rect(rect, p.item_corner_radius, fill, stroke, StrokeKind::Inside);
+
+    let inner = rect.shrink(p.item_padding as f32);
+    let header = Rect::from_min_size(inner.min, Vec2::new(inner.width(), p.header_height as f32));
+    let row_y = header.center().y - 2.0;
+    let mut x = header.min.x + 2.0;
+    if position < 9 {
+        draw_badge(painter, pos2(x + 10.0, row_y), position + 1, palette);
+        x += 28.0;
+    }
+    let icon_size = p.icon_size as f32;
+    if let Some(icon) = ctx.icon(item) {
+        paint_icon(ui, icon, Rect::from_min_size(pos2(x, row_y - icon_size / 2.0), Vec2::splat(icon_size)));
+        x += icon_size + 8.0;
+    }
+
+    let close_size = 22.0;
+    let title_right = if selected { header.max.x - close_size - 6.0 } else { header.max.x };
+    let job = text_job(item.get_title(), FontId::proportional(16.0), palette.text, (title_right - x).max(0.0), 1, Align::LEFT);
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    painter.galley(pos2(x, row_y - galley.size().y / 2.0), galley, palette.text);
+
+    if selected {
+        let close_rect = Rect::from_center_size(pos2(header.max.x - close_size / 2.0, row_y), Vec2::splat(close_size));
+        let close = ui.interact(close_rect, Id::new(("close", item.id)), Sense::click());
+        if close.hovered() {
+            painter.rect_filled(close_rect, 4.0, palette.text_dim.gamma_multiply(0.35));
+        }
+        let c = close_rect.center();
+        let arm = 5.5;
+        let stroke = Stroke::new(1.6, palette.text);
+        painter.line_segment([c + Vec2::new(-arm, -arm), c + Vec2::new(arm, arm)], stroke);
+        painter.line_segment([c + Vec2::new(-arm, arm), c + Vec2::new(arm, -arm)], stroke);
+        if close.clicked() {
+            ctx.send(GuiEvent::CloseClicked(item.id));
+        }
+    }
+
+    let thumb_area = Rect::from_min_max(pos2(inner.min.x, header.max.y), inner.max);
+    if let Some((handle, _)) = item.get_preview() {
+        let height = thumb_area.height();
+        let width = (height * item.aspect()).min(thumb_area.width());
+        let thumb = Rect::from_center_size(thumb_area.center(), Vec2::new(width, width / item.aspect()));
+        Image::from_texture((handle.id(), thumb.size()))
+            .corner_radius(CornerRadius::same(p.preview_corner_radius as u8))
+            .paint_at(ui, thumb);
+    } else {
+        painter.rect_filled(thumb_area, p.preview_corner_radius, palette.field);
+        if let Some(icon) = ctx.icon(item) {
+            paint_icon(ui, icon, Rect::from_center_size(thumb_area.center(), Vec2::splat(48.0)));
+        }
+    }
+}
+
+fn draw_grid(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, pointer: &mut PointerState) {
+    let radius = layout.params.item_corner_radius;
+    let highlight = highlight_rect(layout);
+    if let Some(rect) = highlight {
+        draw_highlight_glow(painter, rect, radius, ctx.palette);
+    }
+    for (position, (rect, &index)) in layout.computed.item_rects.iter().zip(layout.visible).enumerate() {
+        let item = &layout.items[index];
+        // The close button inside a card takes the click before the card does.
+        let hovered = item_target(ui, ctx, pointer, *rect, position, item);
+        draw_card(ui, painter, ctx, layout, *rect, position, item, hovered);
+    }
+    if let Some(rect) = highlight {
+        let stroke = Stroke::new(layout.params.item_stroke as f32, ctx.palette.accent);
+        painter.rect_stroke(rect, radius, stroke, StrokeKind::Inside);
+    }
+}
+
+fn draw_cell_highlight(painter: &Painter, layout: &LayoutResult, palette: Palette, radius: f32) {
+    if let Some(rect) = highlight_rect(layout) {
+        painter.rect(rect, radius, palette.accent.gamma_multiply(0.16), Stroke::new(2.0, palette.accent), StrokeKind::Inside);
+    }
+}
+
+fn draw_icons(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, pointer: &mut PointerState) {
+    let palette = ctx.palette;
+    for (position, (rect, &index)) in layout.computed.item_rects.iter().zip(layout.visible).enumerate() {
+        let item = &layout.items[index];
+        if item_target(ui, ctx, pointer, *rect, position, item) {
+            painter.rect_filled(*rect, 10.0, palette.card_hover);
+        }
+    }
+    draw_cell_highlight(painter, layout, palette, 10.0);
+    for (position, (rect, &index)) in layout.computed.item_rects.iter().zip(layout.visible).enumerate() {
+        let item = &layout.items[index];
+        let icon = Rect::from_center_size(pos2(rect.center().x, rect.min.y + 14.0 + metrics::ICON_CELL_ICON / 2.0), Vec2::splat(metrics::ICON_CELL_ICON));
+        paint_icon_or_initial(ui, painter, ctx, item, icon);
+        if position < 9 {
+            draw_badge(painter, pos2(rect.min.x + 16.0, rect.min.y + 16.0), position + 1, palette);
+        }
+        let job = text_job(item.get_title(), FontId::proportional(15.0), palette.text, rect.width() - 16.0, 2, Align::Center);
+        paint_text(ui, painter, pos2(rect.center().x, icon.max.y + 8.0), job);
+    }
+}
+
+fn draw_caption(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, secondary: Option<String>) {
+    let Some(caption) = layout.computed.caption_rect else { return };
+    let palette = ctx.palette;
+    let selected = layout.selected_item.map(|position| &layout.items[layout.visible[position]]);
+    let (title, color) = match (layout.query.is_empty(), selected) {
+        (false, _) => (format!("Search: {}", layout.query), palette.accent),
+        (true, Some(item)) => (item.get_title().to_owned(), palette.text),
+        (true, None) => (String::new(), palette.text),
+    };
+    let title_job = text_job(&title, FontId::proportional(18.0), color, caption.width(), 1, Align::Center);
+    let title_rect = paint_text(ui, painter, pos2(caption.center().x, caption.min.y), title_job);
+    if let Some(line) = secondary {
+        let job = text_job(&line, FontId::proportional(14.0), palette.text_dim, caption.width(), 1, Align::Center);
+        paint_text(ui, painter, pos2(caption.center().x, title_rect.max.y + 2.0), job);
+    }
+}
+
+fn draw_strip(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, pointer: &mut PointerState) {
+    let palette = ctx.palette;
+    for (position, (rect, &index)) in layout.computed.item_rects.iter().zip(layout.visible).enumerate() {
+        let item = &layout.items[index];
+        if item_target(ui, ctx, pointer, *rect, position, item) {
+            painter.rect_filled(*rect, 10.0, palette.card_hover);
+        }
+    }
+    draw_cell_highlight(painter, layout, palette, 10.0);
+    for (position, (rect, &index)) in layout.computed.item_rects.iter().zip(layout.visible).enumerate() {
+        let item = &layout.items[index];
+        paint_icon_or_initial(ui, painter, ctx, item, Rect::from_center_size(rect.center(), Vec2::splat(metrics::STRIP_ICON)));
+        if position < 9 {
+            draw_badge(painter, rect.min + Vec2::splat(14.0), position + 1, palette);
+        }
+    }
+    draw_caption(ui, painter, layout, ctx, None);
+}
+
+fn draw_list(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, pointer: &mut PointerState) {
+    let palette = ctx.palette;
+    for (position, (rect, &index)) in layout.computed.item_rects.iter().zip(layout.visible).enumerate() {
+        if !rect.is_positive() {
+            continue;
+        }
+        let item = &layout.items[index];
+        if item_target(ui, ctx, pointer, *rect, position, item) {
+            painter.rect_filled(*rect, 8.0, palette.card_hover);
+        }
+    }
+    if let Some(rect) = highlight_rect(layout) {
+        painter.rect_filled(rect, 8.0, palette.accent.gamma_multiply(0.2));
+        let bar = Rect::from_min_size(rect.min + Vec2::new(0.0, 8.0), Vec2::new(3.0, rect.height() - 16.0));
+        painter.rect_filled(bar, 1.5, palette.accent);
+    }
+    for (position, (rect, &index)) in layout.computed.item_rects.iter().zip(layout.visible).enumerate() {
+        if !rect.is_positive() {
+            continue;
+        }
+        let item = &layout.items[index];
+        let icon = Rect::from_center_size(pos2(rect.min.x + 14.0 + metrics::LIST_ICON / 2.0, rect.center().y), Vec2::splat(metrics::LIST_ICON));
+        paint_icon_or_initial(ui, painter, ctx, item, icon);
+        let x = icon.max.x + 14.0;
+        let age = age_label(item.last_active(), ctx.now);
+        let right = rect.max.x - 14.0;
+        let mut title_right = right;
+        if position < 9 {
+            painter.text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, format!("{}", position + 1), bold(14.0), palette.text_dim);
+            title_right -= 24.0;
+        }
+        if !age.is_empty() {
+            let age_rect = painter.text(pos2(title_right, rect.center().y), Align2::RIGHT_CENTER, age, FontId::proportional(14.0), palette.text_dim);
+            title_right = age_rect.min.x - 12.0;
+        }
+        let job = text_job(item.get_title(), FontId::proportional(16.0), palette.text, (title_right - x).max(0.0), 1, Align::LEFT);
+        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+        painter.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, palette.text);
+    }
+}
+
+/// The row of icons under the carousel and fan.
+fn draw_dock(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, pointer: &mut PointerState) {
+    let palette = ctx.palette;
+    for (position, (rect, &index)) in layout.computed.item_rects.iter().zip(layout.visible).enumerate() {
+        if !rect.is_positive() {
+            continue;
+        }
+        let item = &layout.items[index];
+        if item_target(ui, ctx, pointer, *rect, position, item) {
+            painter.rect_filled(*rect, 10.0, palette.card_hover);
+        }
+    }
+    draw_cell_highlight(painter, layout, palette, 12.0);
+    for (rect, &index) in layout.computed.item_rects.iter().zip(layout.visible) {
+        if rect.is_positive() {
+            let icon = Rect::from_center_size(rect.center(), Vec2::splat(metrics::DOCK_ICON));
+            paint_icon_or_initial(ui, painter, ctx, &layout.items[index], icon);
+        }
+    }
+}
+
+/// A card drawn through `map` from its flat coordinates: background, title
+/// row and thumbnail. `title_angle` is `Some` when text can be drawn (flat or
+/// only rotated); perspective-skewed cards skip the title.
+struct CardSpec<'a> {
+    item: &'a Item,
+    size: Vec2,
+    header: f32,
+    tint: Color32,
+    title_angle: Option<f32>,
+    title_scale: f32,
+    badge: Option<usize>,
+    age: String,
+}
+
+const STAGE_RADIUS: f32 = 12.0;
+
+fn stage_card_size(item: &Item, thumb_height: f32, header: f32, pad: f32) -> Vec2 {
+    let thumb_width = thumb_height * item.aspect().clamp(0.75, 1.9);
+    Vec2::new(thumb_width + pad * 2.0, header + thumb_height + pad)
+}
+
+fn draw_warped_card(ui: &Ui, painter: &Painter, ctx: &DrawCtx, spec: &CardSpec, map: &dyn Fn(Pos2) -> Pos2) {
+    let palette = ctx.palette;
+    let local = Rect::from_min_size(Pos2::ZERO, spec.size);
+    let pad = 10.0;
+    let card_color = tint(palette.card_hover, spec.tint);
+    painter.add(Shape::mesh(warped_rounded_rect(local, STAGE_RADIUS, Fill::Solid(card_color), map, 12)));
+
+    let thumb_local = Rect::from_min_max(pos2(pad, spec.header), pos2(spec.size.x - pad, spec.size.y - pad));
+    match spec.item.get_preview() {
+        Some((handle, _)) => {
+            let fill = Fill::Texture { id: handle.id(), uv: Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint: spec.tint };
+            painter.add(Shape::mesh(warped_rounded_rect(thumb_local, 6.0, fill, map, 16)));
+        }
+        None => {
+            painter.add(Shape::mesh(warped_rounded_rect(thumb_local, 6.0, Fill::Solid(tint(palette.field, spec.tint)), map, 6)));
+            if let Some(icon) = ctx.icon(spec.item) {
+                let icon_local = Rect::from_center_size(thumb_local.center(), Vec2::splat(thumb_local.height() * 0.35));
+                let fill = Fill::Texture { id: icon.id(), uv: Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint: spec.tint };
+                painter.add(Shape::mesh(warped_rounded_rect(icon_local, 0.0, fill, map, 4)));
+            }
+        }
+    }
+
+    // Header: badge, icon, title, age; all placed through the same mapping.
+    let mut x = pad + 2.0;
+    let row_y = spec.header / 2.0;
+    if let Some(number) = spec.badge {
+        let badge = Rect::from_center_size(pos2(x + 10.0, row_y), Vec2::splat(20.0));
+        painter.add(Shape::mesh(warped_rounded_rect(badge, 4.0, Fill::Solid(tint(palette.accent, spec.tint)), map, 2)));
+        if let Some(angle) = spec.title_angle {
+            let job = text_job(&number.to_string(), bold(14.0 * spec.title_scale), palette.on_accent, 40.0, 1, Align::LEFT);
+            place_text(ui, painter, job, map(badge.center()), angle, true);
+        }
+        x += 28.0;
+    }
+    if let Some(icon) = ctx.icon(spec.item) {
+        let icon_local = Rect::from_min_size(pos2(x, row_y - 10.0), Vec2::splat(20.0));
+        let fill = Fill::Texture { id: icon.id(), uv: Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint: spec.tint };
+        painter.add(Shape::mesh(warped_rounded_rect(icon_local, 0.0, fill, map, 2)));
+        x += 28.0;
+    }
+    let Some(angle) = spec.title_angle else { return };
+    let mut right = spec.size.x - pad;
+    if !spec.age.is_empty() {
+        let job = text_job(&spec.age, FontId::proportional(13.0 * spec.title_scale), tint(palette.text_dim, spec.tint), 80.0, 1, Align::LEFT);
+        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+        let width = galley.size().x / spec.title_scale;
+        right -= width + 8.0;
+        let anchor = map(pos2(right + 8.0, row_y - galley.size().y / spec.title_scale / 2.0));
+        painter.add(TextShape::new(anchor, galley, palette.text_dim).with_angle(angle));
+    }
+    let job = text_job(
+        spec.item.get_title(),
+        FontId::proportional(16.0 * spec.title_scale),
+        tint(palette.text, spec.tint),
+        ((right - x) * spec.title_scale).max(0.0),
+        1,
+        Align::LEFT,
+    );
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let anchor = map(pos2(x, row_y - galley.size().y / spec.title_scale / 2.0));
+    painter.add(TextShape::new(anchor, galley, palette.text).with_angle(angle));
+}
+
+/// Paints text with its top-left (or center, if `centered`) at `at`, rotated by `angle`.
+fn place_text(ui: &Ui, painter: &Painter, job: LayoutJob, at: Pos2, angle: f32, centered: bool) {
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let offset = if centered { galley.size() / 2.0 } else { Vec2::ZERO };
+    let rotated = Vec2::new(offset.x * angle.cos() - offset.y * angle.sin(), offset.x * angle.sin() + offset.y * angle.cos());
+    painter.add(TextShape::new(at - rotated, galley, Color32::WHITE).with_angle(angle));
+}
+
+/// Multiplies a color by a gray/alpha tint.
+fn tint(color: Color32, tint: Color32) -> Color32 {
+    color * tint
+}
+
+/// Brightness and opacity for a card `distance` slots from the selection.
+fn depth_tint(distance: f32, fade_from: f32, fade_over: f32) -> Color32 {
+    let d = distance.abs();
+    let light = 1.0 - 0.32 * d.min(1.0) - 0.06 * (d - 1.0).max(0.0);
+    let alpha = (1.0 - (d - fade_from).max(0.0) / fade_over).clamp(0.0, 1.0);
+    let l = (light.clamp(0.3, 1.0) * alpha * 255.0) as u8;
+    Color32::from_rgba_premultiplied(l, l, l, (alpha * 255.0) as u8)
+}
+
+/// Registers a click target over a mapped card's bounding box.
+fn stage_target(ui: &Ui, ctx: &DrawCtx, pointer: &mut PointerState, corners: [Pos2; 4], position: usize, item: &Item) {
+    let rect = Rect::from_points(&corners);
+    item_target(ui, ctx, pointer, rect, position, item);
+}
+
+fn draw_carousel(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, pointer: &mut PointerState) {
+    let Some(stage) = layout.computed.stage_rect else { return };
+    let palette = ctx.palette;
+    let header = 40.0;
+    let pad = 10.0;
+    let thumb_height = stage.height() * 0.56;
+    let typical_width = thumb_height * 1.6;
+    let focal = stage.width() * 1.1;
+    let center = pos2(stage.center().x, stage.min.y + stage.height() * 0.42);
+    let spread = ease_out_cubic(layout.open_progress);
+    let painter = painter.with_clip_rect(stage.expand(4.0));
+
+    // Far cards first so nearer ones cover them.
+    let mut order: Vec<usize> = (0..layout.visible.len()).collect();
+    let distance = |position: usize| position as f32 - layout.selection_position;
+    order.retain(|&position| distance(position).abs() < 7.0);
+    order.sort_by(|a, b| distance(*b).abs().partial_cmp(&distance(*a).abs()).unwrap());
+
+    for position in order {
+        let item = &layout.items[layout.visible[position]];
+        let d = distance(position);
+        let near = d.abs().min(1.0);
+        let beyond = (d.abs() - 1.0).max(0.0);
+        let side = d.signum();
+        let x = side * (near * 0.62 * typical_width + beyond * 0.2 * typical_width) * spread;
+        let z = near * 0.55 * typical_width + beyond * 0.07 * typical_width;
+        let angle = -side * near * 62f32.to_radians();
+        let size = stage_card_size(item, thumb_height, header, pad);
+        let project = |p: Pos2, mirror: bool| {
+            let u = p.x - size.x / 2.0;
+            let v = if mirror { size.y + (size.y - p.y) } else { p.y } - size.y / 2.0;
+            let world_x = x + u * angle.cos();
+            let world_z = z + u * angle.sin();
+            let scale = focal / (focal + world_z);
+            center + Vec2::new(world_x, v) * scale
+        };
+        let map = |p: Pos2| project(p, false);
+        let flat = d.abs() < 0.04;
+
+        // Reflection: the card mirrored below itself, fading out.
+        if let Some((handle, _)) = item.get_preview() {
+            let mirror = |p: Pos2| project(p, true);
+            let thumb_local = Rect::from_min_max(pos2(pad, header), pos2(size.x - pad, size.y - pad));
+            let fill = Fill::Texture { id: handle.id(), uv: Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint: depth_tint(d, 3.5, 3.0) };
+            let mut mesh = warped_rounded_rect(thumb_local, 6.0, fill, &mirror, 12);
+            let (top, bottom) = (mirror(pos2(0.0, size.y)).y, mirror(pos2(0.0, header)).y);
+            for vertex in &mut mesh.vertices {
+                let t = ((vertex.pos.y - top) / (bottom - top).max(1.0)).clamp(0.0, 1.0);
+                vertex.color = vertex.color.gamma_multiply(0.22 * (1.0f32 - t).powi(2));
+            }
+            painter.add(Shape::mesh(mesh));
+        }
+
+        let spec = CardSpec {
+            item,
+            size,
+            header,
+            tint: depth_tint(d, 3.5, 3.0),
+            title_angle: flat.then_some(0.0),
+            title_scale: 1.0,
+            badge: (position < 9).then_some(position + 1),
+            age: age_label(item.last_active(), ctx.now),
+        };
+        draw_warped_card(ui, &painter, ctx, &spec, &map);
+        let local = Rect::from_min_size(Pos2::ZERO, size);
+        if layout.selected_item == Some(position) && d.abs() < 0.5 {
+            let stroke = Stroke::new(2.5, palette.accent.gamma_multiply(1.0 - d.abs() * 2.0));
+            painter.add(warped_outline(local, STAGE_RADIUS, &map, stroke));
+        }
+        let corners = [map(local.left_top()), map(local.right_top()), map(local.right_bottom()), map(local.left_bottom())];
+        stage_target(ui, ctx, pointer, corners, position, item);
+    }
+
+    draw_dock(ui, &painter, layout, ctx, pointer);
+    draw_caption(ui, &painter, layout, ctx, None);
+}
+
+/// Fan: windows dealt like a hand of cards along an arc. The selection rises
+/// out of the hand; windows of the same app are outlined so their siblings
+/// are easy to spot; each card says how long ago it was used.
+fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, pointer: &mut PointerState) {
+    let Some(stage) = layout.computed.stage_rect else { return };
+    let palette = ctx.palette;
+    let header = 38.0;
+    let pad = 10.0;
+    let thumb_height = stage.height() * 0.5;
+    let radius = stage.height() * 1.9;
+    let pivot = pos2(stage.center().x, stage.max.y + radius - stage.height() * 0.62);
+    let spread = ease_out_cubic(layout.open_progress);
+    let step = 10f32.to_radians();
+    let painter = painter.with_clip_rect(stage.expand(4.0));
+    let selected_app = layout
+        .selected_item
+        .map(|position| layout.items[layout.visible[position]].get_app_id());
+
+    let distance = |position: usize| position as f32 - layout.selection_position;
+    let mut order: Vec<usize> = (0..layout.visible.len()).filter(|&p| distance(p).abs() < 8.0).collect();
+    order.sort_by(|a, b| distance(*b).abs().partial_cmp(&distance(*a).abs()).unwrap());
+
+    for position in order {
+        let item = &layout.items[layout.visible[position]];
+        let d = distance(position);
+        let lift = 1.0 - d.abs().min(1.0);
+        let angle = d * step * spread;
+        let scale = 0.92 + 0.16 * lift;
+        let size = stage_card_size(item, thumb_height, header, pad);
+        let arc_radius = radius + lift * stage.height() * 0.12;
+        let card_center = pivot + Vec2::new(angle.sin(), -angle.cos()) * arc_radius;
+        let (sin, cos) = angle.sin_cos();
+        let map = move |p: Pos2| {
+            let v = (p - pos2(size.x / 2.0, size.y / 2.0)) * scale;
+            card_center + Vec2::new(v.x * cos - v.y * sin, v.x * sin + v.y * cos)
+        };
+        let local = Rect::from_min_size(Pos2::ZERO, size);
+        let card_tint = depth_tint(d * 0.6, 4.5, 3.0);
+
+        // Soft drop shadow under each card.
+        let shadow_map = |p: Pos2| map(p) + Vec2::new(0.0, 10.0 + 8.0 * lift);
+        let shadow_color = Color32::from_black_alpha((60.0 * card_tint.a() as f32 / 255.0) as u8);
+        painter.add(Shape::mesh(warped_rounded_rect(local.expand(4.0), STAGE_RADIUS + 4.0, Fill::Solid(shadow_color), &shadow_map, 4)));
+
+        let spec = CardSpec {
+            item,
+            size,
+            header,
+            tint: card_tint,
+            title_angle: Some(angle),
+            title_scale: scale,
+            badge: (position < 9).then_some(position + 1),
+            age: age_label(item.last_active(), ctx.now),
+        };
+        draw_warped_card(ui, &painter, ctx, &spec, &map);
+
+        let selected = layout.selected_item == Some(position);
+        if selected && d.abs() < 0.6 {
+            painter.add(warped_outline(local, STAGE_RADIUS, &map, Stroke::new(2.5, palette.accent)));
+        } else if selected_app.is_some_and(|app| !app.is_empty() && app == item.get_app_id()) {
+            let stroke = Stroke::new(1.5, palette.accent.gamma_multiply(0.55 * card_tint.a() as f32 / 255.0));
+            painter.add(warped_outline(local, STAGE_RADIUS, &map, stroke));
+        }
+        let corners = [map(local.left_top()), map(local.right_top()), map(local.right_bottom()), map(local.left_bottom())];
+        stage_target(ui, ctx, pointer, corners, position, item);
+    }
+
+    draw_dock(ui, &painter, layout, ctx, pointer);
+    let secondary = layout.selected_item.map(|position| {
+        let item = &layout.items[layout.visible[position]];
+        let siblings = layout
+            .visible
+            .iter()
+            .filter(|&&i| !item.get_app_id().is_empty() && layout.items[i].get_app_id() == item.get_app_id())
+            .count();
+        let mut line = age_sentence(item.last_active(), ctx.now);
+        if siblings > 1 {
+            line.push_str(&format!(" · {siblings} windows of this app, outlined"));
+        }
+        line
+    });
+    draw_caption(ui, &painter, layout, ctx, secondary);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn ages_read_naturally() {
+        let now = Instant::now() + Duration::from_secs(200_000);
+        let ago = |secs| Some(now - Duration::from_secs(secs));
+        assert_eq!(age_label(None, now), "");
+        assert_eq!(age_label(ago(5), now), "just now");
+        assert_eq!(age_label(ago(125), now), "2m");
+        assert_eq!(age_label(ago(7200), now), "2h");
+        assert_eq!(age_label(ago(190_000), now), "2d");
+        assert_eq!(age_sentence(ago(60), now), "Used 1 minute ago");
+        assert_eq!(age_sentence(ago(7300), now), "Used 2 hours ago");
+    }
+
+    #[test]
+    fn far_cards_fade_out_and_darken() {
+        assert_eq!(depth_tint(0.0, 3.5, 3.0).a(), 255);
+        assert!(depth_tint(1.0, 3.5, 3.0).r() < depth_tint(0.0, 3.5, 3.0).r());
+        assert_eq!(depth_tint(7.0, 3.5, 3.0).a(), 0);
+    }
 }

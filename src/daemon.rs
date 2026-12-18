@@ -210,7 +210,7 @@ impl Daemon {
 
                     match event {
                         IpcCommand::Ping => (),
-                        IpcCommand::Show { direction, mut modifiers } => {
+                        IpcCommand::Show { direction, mut modifiers, style } => {
                             mem::swap(&mut self.required_modifiers, &mut modifiers);
                             if self.visible {
                                 if let Some(direction) = direction {
@@ -221,6 +221,7 @@ impl Daemon {
                                     self.request_repaint()?;
                                 }
                             } else {
+                                self.gui.set_style_override(style);
                                 self.update_visibility(true)?;
                             }
                         }
@@ -254,6 +255,20 @@ impl Daemon {
                         }
                         GuiEvent::CloseClicked(window_id) => {
                             self.wayland_client.close_window(window_id);
+                        }
+                        GuiEvent::StyleChosen(style) => {
+                            self.config_handle.set_style(style);
+                            self.gui.set_style_override(Some(style));
+                            if self.visible && self.wayland_client.has_surfaces() {
+                                (self.width, self.height) = self.gui.get_window_dimensions();
+                                self.wayland_client.resize_surface(
+                                    &self.wayland_client_q.handle(),
+                                    self.width,
+                                    self.height,
+                                    self.gui.blur().then(|| self.gui.corner_radius()),
+                                )?;
+                                self.request_repaint()?;
+                            }
                         }
                         GuiEvent::Dismissed => {
                             if self.visible {
@@ -339,6 +354,11 @@ impl Daemon {
         tracing::trace!("PAINT COMPLETE");
         self.renderer
             .render(&mut self.wayland_client, &mut self.gui)?;
+
+        // Keep frames coming while something is moving.
+        if self.visible && self.gui.is_animating() {
+            self.request_repaint()?;
+        }
 
         // Update cursor icon
         use smithay_client_toolkit::seat::pointer::CursorIcon;

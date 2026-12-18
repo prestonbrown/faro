@@ -9,6 +9,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 use wgpu::Backends;
 
+use crate::ipc::Style;
+
 /// Colors come from the COSMIC theme (accent, light/dark); these are sizes.
 #[derive(Debug, Serialize, Deserialize, Clone, Copy)]
 #[serde(default)]
@@ -99,6 +101,8 @@ impl Into<Backends> for RenderBackend {
 pub struct Config {
     /// Set to `Software`, `Gl`, or `Vulkan`
     pub render_backend: RenderBackend,
+    /// grid, icons, strip, list, carousel or fan
+    pub style: Style,
     pub window: WindowConfig,
     pub item: ItemConfig,
 }
@@ -240,7 +244,33 @@ impl ConfigHandle {
         None
     }
 
+    /// Saves a new default style, as chosen from the switcher's toolbar.
+    pub fn set_style(&mut self, style: Style) {
+        self.config.style = style;
+        let Some(path) = &self.path else { return };
+        let saved = fs::read_to_string(path)
+            .ok()
+            .and_then(|text| text.parse::<toml::Table>().ok())
+            .unwrap_or_default();
+        let mut table = saved;
+        table.insert("style".to_owned(), toml::Value::String(style_name(style).to_owned()));
+        if let Err(err) = fs::write(path, toml::to_string_pretty(&table).unwrap_or_default()) {
+            tracing::warn!("Failed to save style: {}", err);
+        }
+    }
+
     pub fn requires_monitor_width(&self) -> bool {
         self.config.window.max_width <= 100
+    }
+}
+
+fn style_name(style: Style) -> &'static str {
+    match style {
+        Style::Grid => "grid",
+        Style::Icons => "icons",
+        Style::Strip => "strip",
+        Style::List => "list",
+        Style::Carousel => "carousel",
+        Style::Fan => "fan",
     }
 }

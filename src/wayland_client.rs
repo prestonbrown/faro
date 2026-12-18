@@ -290,16 +290,7 @@ impl WaylandClient {
         layer_surface.set_margin(0, 0, 0, 0);
         layer_surface.commit();
 
-        let blur = match (&self.background_effect_manager, blur_corner_radius) {
-            (Some(manager), Some(radius)) => {
-                let effect = manager.get_background_effect(&wl_surface, queue_handle, ());
-                let region = Region::new(&self.compositor_state)?;
-                add_rounded_rect(&region, width as i32, height as i32, radius);
-                effect.set_blur_region(Some(region.wl_region()));
-                Some(effect)
-            }
-            _ => None,
-        };
+        let blur = self.make_blur(queue_handle, &wl_surface, width, height, blur_corner_radius)?;
 
         layer_surface.commit();
 
@@ -311,6 +302,48 @@ impl WaylandClient {
 
         self.surfaces = Some(surfaces);
 
+        Ok(())
+    }
+
+    fn make_blur(
+        &self,
+        queue_handle: &QueueHandle<Self>,
+        wl_surface: &WlSurface,
+        width: u32,
+        height: u32,
+        corner_radius: Option<f32>,
+    ) -> anyhow::Result<Option<ExtBackgroundEffectSurfaceV1>> {
+        let (Some(manager), Some(radius)) = (&self.background_effect_manager, corner_radius) else {
+            return Ok(None);
+        };
+        let effect = manager.get_background_effect(wl_surface, queue_handle, ());
+        let region = Region::new(&self.compositor_state)?;
+        add_rounded_rect(&region, width as i32, height as i32, radius);
+        effect.set_blur_region(Some(region.wl_region()));
+        Ok(Some(effect))
+    }
+
+    /// Changes the open switcher's size (and its blur region); the compositor
+    /// answers with a configure that re-creates the render surface.
+    pub fn resize_surface(
+        &mut self,
+        queue_handle: &QueueHandle<Self>,
+        width: u32,
+        height: u32,
+        blur_corner_radius: Option<f32>,
+    ) -> anyhow::Result<()> {
+        let Some(surfaces) = self.surfaces.as_mut() else {
+            return Ok(());
+        };
+        if let Some(old) = surfaces.blur.take() {
+            old.destroy();
+        }
+        let wl_surface = surfaces.wl_surface.clone();
+        let blur = self.make_blur(queue_handle, &wl_surface, width, height, blur_corner_radius)?;
+        let surfaces = self.surfaces.as_mut().unwrap();
+        surfaces.blur = blur;
+        surfaces.layer_surface.set_size(width, height);
+        surfaces.layer_surface.commit();
         Ok(())
     }
 

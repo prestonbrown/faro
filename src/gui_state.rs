@@ -1,6 +1,19 @@
-use egui::{ColorImage, Pos2, Rect, TextureHandle, Vec2};
+use std::time::Instant;
 
-use crate::{config_worker::Config, theme::Palette};
+use egui::{ColorImage, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
+
+use crate::{config_worker::Config, ipc::Style, theme::Palette};
+
+/// Thumbnails are kept at this height and scaled down when drawn, so every
+/// style (small grid cards, the large carousel card) uses the same capture.
+pub const PREVIEW_HEIGHT: u32 = 360;
+const DEFAULT_ASPECT: f32 = 1.6;
+
+/// How fast animated values close on their target, per second. At 14/s a move
+/// is 95% done in about 210 ms.
+const ANIMATION_RATE: f32 = 14.0;
+/// Opening fade-in duration, seconds.
+const OPEN_DURATION: f32 = 0.16;
 
 #[derive(Default)]
 pub struct Item {
@@ -8,6 +21,8 @@ pub struct Item {
     title: String,
     app_id: String,
     preview: Option<(TextureHandle, [usize; 2])>,
+    /// When the window last became active while the daemon was running.
+    last_active: Option<Instant>,
 }
 
 impl Item {
@@ -26,11 +41,23 @@ impl Item {
         &self.app_id
     }
 
+    pub fn last_active(&self) -> Option<Instant> {
+        self.last_active
+    }
+
     pub fn get_title(&self) -> &str {
         match (self.title.is_empty(), self.app_id.is_empty()) {
             (false, _) => &self.title,
             (true, false) => &self.app_id,
             (true, true) => "Untitled window",
+        }
+    }
+
+    /// Width over height of the window, from its thumbnail.
+    pub fn aspect(&self) -> f32 {
+        match self.preview {
+            Some((_, [w, h])) if h > 0 => w as f32 / h as f32,
+            _ => DEFAULT_ASPECT,
         }
     }
 
@@ -58,8 +85,8 @@ pub struct LayoutParams {
     pub window_corner_radius: f32,
     pub window_padding: u32,
     pub blur: bool,
-    items_horizontal_gap: u32,
-    items_vertical_gap: u32,
+    pub items_horizontal_gap: u32,
+    pub items_vertical_gap: u32,
     pub item_stroke: u32,
     pub item_padding: u32,
     pub item_corner_radius: f32,
@@ -67,11 +94,10 @@ pub struct LayoutParams {
     pub header_height: u32,
     pub search_height: u32,
     pub section_label_height: u32,
-    preview_height: u32,
-    preview_min_width: u32,
-    preview_max_width: u32,
+    pub thumbnail_height: u32,
     min_window_width: u32,
     pub preview_corner_radius: f32,
+    pub default_style: Style,
     pub palette: Palette,
 }
 
@@ -87,9 +113,8 @@ impl LayoutParams {
         self.item_corner_radius = config.item.border_radius;
         self.item_stroke = config.item.border_width;
         self.icon_size = config.item.icon_size;
-        self.preview_height = config.item.thumbnail_height;
-        self.preview_min_width = config.item.thumbnail_height;
-        self.preview_max_width = config.item.thumbnail_height * 2;
+        self.thumbnail_height = config.item.thumbnail_height;
+        self.default_style = config.style;
         self.palette = Palette::load();
     }
 }
@@ -110,11 +135,10 @@ impl Default for LayoutParams {
             header_height: 34,
             search_height: 46,
             section_label_height: 28,
-            preview_height: 0,
-            preview_min_width: 0,
-            preview_max_width: 0,
+            thumbnail_height: 0,
             min_window_width: 520,
             preview_corner_radius: 6.0,
+            default_style: Style::Grid,
             palette: Palette::load(),
         };
         params.update_from_config(&Config::default());
@@ -122,23 +146,59 @@ impl Default for LayoutParams {
     }
 }
 
+/// Sizes of the fixed-geometry styles, in logical pixels.
+pub mod metrics {
+    pub const ICON_CELL: [f32; 2] = [150.0, 116.0];
+    pub const ICON_COLUMNS: u32 = 6;
+    pub const ICON_CELL_ICON: f32 = 48.0;
+    pub const STRIP_CELL: f32 = 92.0;
+    pub const STRIP_GAP: f32 = 6.0;
+    pub const STRIP_ICON: f32 = 56.0;
+    pub const STRIP_MAX_COLUMNS: u32 = 12;
+    pub const CAPTION_HEIGHT: f32 = 44.0;
+    pub const LIST_WIDTH: f32 = 760.0;
+    pub const LIST_ROW: f32 = 48.0;
+    pub const LIST_MAX_ROWS: usize = 12;
+    pub const LIST_ICON: f32 = 28.0;
+    pub const STAGE_HEIGHT: f32 = 420.0;
+    pub const STAGE_MIN_WIDTH: f32 = 900.0;
+    pub const STAGE_MAX_WIDTH: f32 = 1500.0;
+    pub const DOCK_CELL: f32 = 68.0;
+    pub const DOCK_GAP: f32 = 6.0;
+    pub const DOCK_ICON: f32 = 44.0;
+    pub const TOOLBAR_BUTTON: f32 = 30.0;
+    pub const TOOLBAR_GAP: f32 = 4.0;
+}
+
 pub struct LayoutComputed {
+    pub style: Style,
     pub window_height: u32,
     pub window_width: u32,
-    pub search_rect: Rect,
-    pub section_label_pos: Pos2,
-    /// One rect per visible item, in `LayoutResult::visible` order.
+    pub search_rect: Option<Rect>,
+    pub section_label_pos: Option<Pos2>,
+    /// One rect per visible item, in `LayoutResult::visible` order. Items
+    /// scrolled out of view are `Rect::NOTHING`.
     pub item_rects: Vec<Rect>,
+    /// Strip, carousel and fan: where the selected window's title goes.
+    pub caption_rect: Option<Rect>,
+    /// Carousel and fan: the area the cards are drawn in.
+    pub stage_rect: Option<Rect>,
+    /// One button per style, top right.
+    pub toolbar_rects: Vec<(Style, Rect)>,
 }
 
 impl Default for LayoutComputed {
     fn default() -> Self {
         Self {
+            style: Style::Grid,
             window_height: 0,
             window_width: 0,
-            search_rect: Rect::NOTHING,
-            section_label_pos: Pos2::ZERO,
+            search_rect: None,
+            section_label_pos: None,
             item_rects: Vec::new(),
+            caption_rect: None,
+            stage_rect: None,
+            toolbar_rects: Vec::new(),
         }
     }
 }
@@ -150,6 +210,10 @@ pub struct LayoutResult<'a> {
     pub query: &'a str,
     /// Index into `visible`.
     pub selected_item: Option<usize>,
+    /// The selection's animated position, in `visible` index units.
+    pub selection_position: f32,
+    /// 0 when the switcher has just opened, 1 once its opening animation is done.
+    pub open_progress: f32,
     pub hovered_item: Option<usize>,
     pub params: &'a LayoutParams,
     pub computed: &'a LayoutComputed,
@@ -165,13 +229,35 @@ pub struct GuiState {
     hovered_item: Option<usize>,
     needs_repaint: bool,
     monitor_width: u32,
+    style_override: Option<Style>,
+    list_scroll: usize,
+    selection_position: f32,
+    open_progress: f32,
+    last_tick: Option<Instant>,
     layout_params: LayoutParams,
     layout_computed: LayoutComputed,
+}
+
+/// Moves `current` toward `target` by the share an exponential approach at
+/// `ANIMATION_RATE` covers in `dt` seconds. Never overshoots.
+pub fn approach(current: f32, target: f32, dt: f32) -> f32 {
+    let share = 1.0 - (-dt.max(0.0) * ANIMATION_RATE).exp();
+    let next = current + (target - current) * share;
+    if (target - next).abs() < 0.002 { target } else { next }
 }
 
 impl GuiState {
     pub fn update_from_config(&mut self, config: &Config) {
         self.layout_params.update_from_config(config);
+        self.needs_repaint = true;
+    }
+
+    pub fn style(&self) -> Style {
+        self.style_override.unwrap_or(self.layout_params.default_style)
+    }
+
+    pub fn set_style_override(&mut self, style: Option<Style>) {
+        self.style_override = style;
         self.needs_repaint = true;
     }
 
@@ -202,6 +288,7 @@ impl GuiState {
     /// Moves a window to the front of the most-recently-used order.
     pub fn signal_item_activation(&mut self, id: u32) {
         if let Some(pos) = self.items.iter().position(|item| item.id == id) {
+            self.items[pos].last_active = Some(Instant::now());
             self.items[..=pos].rotate_right(1);
             self.refresh_visible();
         }
@@ -220,19 +307,23 @@ impl GuiState {
         &mut self,
         id: u32,
         preview: (&[u8], usize),
-        load_texture: impl FnOnce(String, ColorImage) -> TextureHandle,
+        load_texture: impl FnOnce(String, ColorImage, TextureOptions) -> TextureHandle,
     ) {
+        let options = TextureOptions {
+            mipmap_mode: Some(egui::TextureFilter::Linear),
+            ..TextureOptions::LINEAR
+        };
         self.items.with_id(id, |item| {
             let (rgb, width) = preview;
             let image_size = [width, rgb.len() / width / 3];
             let color_image = ColorImage::from_rgb(image_size, rgb);
 
             if let Some((texture_handle, size)) = &mut item.preview {
-                texture_handle.set(color_image, Default::default());
+                texture_handle.set(color_image, options);
                 *size = image_size;
             } else {
                 item.preview = Some((
-                    load_texture(format!("preview-{}", item.id), color_image),
+                    load_texture(format!("preview-{}", item.id), color_image, options),
                     image_size,
                 ));
             };
@@ -248,24 +339,25 @@ impl GuiState {
             .and_then(|item| item.preview.as_ref().map(|(_, size)| *size))
     }
 
+    /// Size to scale a captured window to. Wide or tall windows are clamped to
+    /// the 1:2 to 2.4:1 aspect range.
     pub fn calculate_preview_size(&self, original_size: (u32, u32)) -> (u32, u32) {
         let (original_width, original_height) = original_size;
-        let preview_height = self.layout_params.preview_height;
-        let preview_width = original_width * preview_height / original_height.max(1);
-        let preview_width = preview_width.clamp(
-            self.layout_params.preview_min_width,
-            self.layout_params.preview_max_width,
-        );
-        (preview_width, preview_height)
+        let width = original_width * PREVIEW_HEIGHT / original_height.max(1);
+        (width.clamp(PREVIEW_HEIGHT / 2, PREVIEW_HEIGHT * 12 / 5), PREVIEW_HEIGHT)
     }
 
-    /// Called each time the switcher opens: clears the search and selects the
-    /// window used before the current one.
+    /// Called each time the switcher opens: clears the search, selects the
+    /// window used before the current one and restarts the opening animation.
     pub fn reset_selected_item(&mut self) {
         self.query.clear();
         self.refresh_visible();
         self.selected_item = self.visible.len().min(2).saturating_sub(1);
+        self.selection_position = self.selected_item as f32;
+        self.list_scroll = 0;
         self.hovered_item = None;
+        self.open_progress = 0.0;
+        self.last_tick = None;
         self.needs_repaint = true;
     }
 
@@ -287,44 +379,55 @@ impl GuiState {
 
     pub fn push_query(&mut self, text: &str) {
         self.query.extend(text.chars().filter(|c| !c.is_control()));
-        self.selected_item = 0;
+        self.select_index(0);
         self.refresh_visible();
     }
 
     pub fn pop_query(&mut self) {
         if self.query.pop().is_some() {
-            self.selected_item = 0;
+            self.select_index(0);
             self.refresh_visible();
         }
+    }
+
+    /// Selects a visible index. Grid-like styles jump instead of sliding the
+    /// highlight across many cards (e.g. on wrap-around); the 3D styles always
+    /// animate, since the motion is the point there.
+    fn select_index(&mut self, index: usize) {
+        self.selected_item = index;
+        let far = (index as f32 - self.selection_position).abs() > 2.5;
+        if far && !matches!(self.style(), Style::Carousel | Style::Fan) {
+            self.selection_position = index as f32;
+        }
+        self.needs_repaint = true;
     }
 
     pub fn select_next_item(&mut self) {
         if self.visible.is_empty() {
             return;
         }
-        self.selected_item = (self.selected_item + 1) % self.visible.len();
-        self.needs_repaint = true;
+        self.select_index((self.selected_item + 1) % self.visible.len());
     }
 
     pub fn select_previous_item(&mut self) {
         if self.visible.is_empty() {
             return;
         }
-        self.selected_item = (self.selected_item + self.visible.len() - 1) % self.visible.len();
-        self.needs_repaint = true;
+        self.select_index((self.selected_item + self.visible.len() - 1) % self.visible.len());
     }
 
     /// Moves the selection to the card above or below, picking the one whose
     /// center is horizontally closest.
     pub fn select_vertical(&mut self, down: bool) {
         let rects = &self.layout_computed.item_rects;
-        let Some(current) = rects.get(self.selected_item) else {
+        let Some(current) = rects.get(self.selected_item).filter(|r| r.is_positive()) else {
             return;
         };
         let (cx, cy) = (current.center().x, current.center().y);
         let best = rects
             .iter()
             .enumerate()
+            .filter(|(_, rect)| rect.is_positive())
             .filter(|(_, rect)| {
                 if down {
                     rect.center().y > cy + 1.0
@@ -338,9 +441,29 @@ impl GuiState {
             })
             .map(|(index, _)| index);
         if let Some(index) = best {
-            self.selected_item = index;
+            self.select_index(index);
+        }
+    }
+
+    /// Advances animations to `now`. Returns whether any is still running.
+    pub fn tick(&mut self, now: Instant) -> bool {
+        let dt = self
+            .last_tick
+            .map_or(0.0, |last| now.duration_since(last).as_secs_f32().min(0.25));
+        self.last_tick = Some(now);
+
+        self.open_progress = (self.open_progress + dt / OPEN_DURATION).min(1.0);
+        self.selection_position = approach(self.selection_position, self.selected_item as f32, dt);
+
+        let animating = self.is_animating();
+        if animating {
             self.needs_repaint = true;
         }
+        animating
+    }
+
+    pub fn is_animating(&self) -> bool {
+        self.open_progress < 1.0 || self.selection_position != self.selected_item as f32
     }
 
     pub fn set_hovered_item(&mut self, index: Option<usize>) {
@@ -354,6 +477,10 @@ impl GuiState {
         self.needs_repaint
     }
 
+    pub fn mark_dirty(&mut self) {
+        self.needs_repaint = true;
+    }
+
     pub fn mark_repainted(&mut self) {
         self.needs_repaint = false;
     }
@@ -362,17 +489,17 @@ impl GuiState {
         self.monitor_width = width;
     }
 
-    fn get_item_width(&self, item: &Item) -> u32 {
-        let content_width = match item.preview {
-            Some((_, [width, _])) => width as u32,
-            _ => self.layout_params.preview_min_width,
-        };
-        content_width + self.layout_params.item_padding * 2
+    /// Grid card width for an item: thumbnail at `thumbnail_height`, between
+    /// square and 2:1.
+    fn grid_card_width(&self, item: &Item) -> u32 {
+        let h = self.layout_params.thumbnail_height as f32;
+        let thumb = (item.aspect() * h).clamp(h, h * 2.0);
+        thumb.round() as u32 + self.layout_params.item_padding * 2
     }
 
-    fn get_item_height(&self) -> u32 {
+    fn grid_card_height(&self) -> u32 {
         let p = &self.layout_params;
-        p.header_height + p.preview_height + p.item_padding * 2
+        p.header_height + p.thumbnail_height + p.item_padding * 2
     }
 
     fn get_window_max_width(&self) -> u32 {
@@ -384,78 +511,266 @@ impl GuiState {
         if width > 0 { width } else { 99999 }
     }
 
+    fn content_max_width(&self) -> u32 {
+        self.get_window_max_width()
+            .saturating_sub(self.layout_params.window_padding * 2)
+    }
+
     pub fn get_params(&self) -> &LayoutParams {
         &self.layout_params
     }
 
-    /// Lays out the visible cards in centered rows. The window is sized for
-    /// every open window, not just the matches, so it keeps its size while the
-    /// user types a search.
+    /// Lays out the active style. Window size depends on every open window,
+    /// not just the search matches, so the panel holds still while typing.
     pub fn calculate_layout(&mut self) -> LayoutResult<'_> {
-        let p = &self.layout_params;
-        let available_row_width = self.get_window_max_width().saturating_sub(p.window_padding * 2);
-
-        let all_widths: Vec<u32> = self.items.iter().map(|i| self.get_item_width(i)).collect();
-        let visible_widths: Vec<u32> = self.visible.iter().map(|&i| all_widths[i]).collect();
-
-        let (all_rows, all_longest) =
-            pack_rows(&all_widths, available_row_width, p.items_horizontal_gap);
-        let (rows, _) = pack_rows(&visible_widths, available_row_width, p.items_horizontal_gap);
-
-        let content_width = all_longest.max(p.min_window_width.saturating_sub(p.window_padding * 2));
-        let row_height = self.get_item_height();
-        let header_height = p.search_height + p.items_vertical_gap + p.section_label_height;
-        let rows_height = |count: usize| {
-            count as u32 * row_height + (count as u32).saturating_sub(1) * p.items_vertical_gap
+        let style = self.style();
+        let mut computed = match style {
+            Style::Grid => self.layout_grid(),
+            Style::Icons => self.layout_icons(),
+            Style::Strip => self.layout_strip(),
+            Style::List => self.layout_list(),
+            Style::Carousel | Style::Fan => self.layout_stage(),
         };
-
-        let window_width = content_width + p.window_padding * 2;
-        let window_height = p.window_padding * 2
-            + header_height
-            + rows_height(all_rows.len().max(1));
-
-        let padding = p.window_padding as f32;
-        let search_rect = Rect::from_min_size(
-            Pos2::new(padding, padding),
-            Vec2::new(content_width as f32, p.search_height as f32),
-        );
-        let section_label_pos = Pos2::new(
-            padding + 2.0,
-            padding + (p.search_height + p.items_vertical_gap) as f32,
-        );
-
-        let mut item_rects = Vec::new();
-        let mut y = padding + header_height as f32;
-        for row in rows {
-            let row_width: u32 = row.iter().sum::<u32>()
-                + (row.len() as u32).saturating_sub(1) * p.items_horizontal_gap;
-            let mut x = padding + (content_width - row_width) as f32 / 2.0;
-            for item_width in row {
-                item_rects.push(Rect::from_min_size(
-                    Pos2::new(x, y),
-                    Vec2::new(item_width as f32, row_height as f32),
-                ));
-                x += (item_width + p.items_horizontal_gap) as f32;
-            }
-            y += (row_height + p.items_vertical_gap) as f32;
-        }
-
-        self.layout_computed = LayoutComputed {
-            window_height,
-            window_width,
-            search_rect,
-            section_label_pos,
-            item_rects,
-        };
+        computed.style = style;
+        computed.toolbar_rects = self.toolbar_rects(&computed);
+        self.layout_computed = computed;
 
         LayoutResult {
             items: &self.items,
             visible: &self.visible,
             query: &self.query,
             selected_item: (!self.visible.is_empty()).then_some(self.selected_item),
+            selection_position: self.selection_position,
+            open_progress: self.open_progress,
             hovered_item: self.hovered_item,
             params: &self.layout_params,
             computed: &self.layout_computed,
+        }
+    }
+
+    fn toolbar_width() -> f32 {
+        Style::ALL.len() as f32 * (metrics::TOOLBAR_BUTTON + metrics::TOOLBAR_GAP)
+    }
+
+    /// Search field (leaving room for the toolbar) and section label across
+    /// the top. Returns them and where the content starts.
+    fn header(&self, content_width: f32) -> (Rect, Pos2, f32) {
+        let p = &self.layout_params;
+        let padding = p.window_padding as f32;
+        let search_rect = Rect::from_min_size(
+            Pos2::new(padding, padding),
+            Vec2::new(content_width - Self::toolbar_width() - 8.0, p.search_height as f32),
+        );
+        let label = Pos2::new(padding + 2.0, padding + (p.search_height + p.items_vertical_gap) as f32);
+        let content_top =
+            padding + (p.search_height + p.items_vertical_gap + p.section_label_height) as f32;
+        (search_rect, label, content_top)
+    }
+
+    fn toolbar_rects(&self, computed: &LayoutComputed) -> Vec<(Style, Rect)> {
+        let padding = self.layout_params.window_padding as f32;
+        let size = metrics::TOOLBAR_BUTTON;
+        let y = match computed.search_rect {
+            Some(search) => search.center().y - size / 2.0,
+            None => padding,
+        };
+        let left = computed.window_width as f32 - padding - Self::toolbar_width() + metrics::TOOLBAR_GAP;
+        Style::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, style)| {
+                let x = left + i as f32 * (size + metrics::TOOLBAR_GAP);
+                (*style, Rect::from_min_size(Pos2::new(x, y), Vec2::splat(size)))
+            })
+            .collect()
+    }
+
+    fn min_content_width(&self) -> u32 {
+        self.layout_params
+            .min_window_width
+            .saturating_sub(self.layout_params.window_padding * 2)
+    }
+
+    /// Search header over centered rows of fixed-height cells.
+    fn rows_layout(
+        &self,
+        all_widths: &[u32],
+        visible_widths: &[u32],
+        cell_height: u32,
+        max_content_width: u32,
+    ) -> LayoutComputed {
+        let p = &self.layout_params;
+        let gap = p.items_horizontal_gap;
+        let (all_rows, all_longest) = pack_rows(all_widths, max_content_width, gap);
+        let (rows, _) = pack_rows(visible_widths, max_content_width, gap);
+        let content_width = all_longest.max(self.min_content_width());
+        let (search_rect, label, top) = self.header(content_width as f32);
+
+        let rows_height = |count: usize| {
+            count as u32 * cell_height + (count as u32).saturating_sub(1) * p.items_vertical_gap
+        };
+        let padding = p.window_padding as f32;
+        let mut rects = Vec::new();
+        let mut y = top;
+        for row in rows {
+            let row_width: u32 = row.iter().sum::<u32>() + (row.len() as u32).saturating_sub(1) * gap;
+            let mut x = padding + (content_width - row_width) as f32 / 2.0;
+            for width in row {
+                rects.push(Rect::from_min_size(
+                    Pos2::new(x, y),
+                    Vec2::new(width as f32, cell_height as f32),
+                ));
+                x += (width + gap) as f32;
+            }
+            y += (cell_height + p.items_vertical_gap) as f32;
+        }
+        LayoutComputed {
+            window_width: content_width + p.window_padding * 2,
+            window_height: top as u32 + rows_height(all_rows.len().max(1)) + p.window_padding,
+            search_rect: Some(search_rect),
+            section_label_pos: Some(label),
+            item_rects: rects,
+            ..Default::default()
+        }
+    }
+
+    fn layout_grid(&self) -> LayoutComputed {
+        let all: Vec<u32> = self.items.iter().map(|i| self.grid_card_width(i)).collect();
+        let visible: Vec<u32> = self.visible.iter().map(|&i| all[i]).collect();
+        self.rows_layout(&all, &visible, self.grid_card_height(), self.content_max_width())
+    }
+
+    fn layout_icons(&self) -> LayoutComputed {
+        let [cell_w, cell_h] = metrics::ICON_CELL;
+        let all = vec![cell_w as u32; self.items.len()];
+        let visible = vec![cell_w as u32; self.visible.len()];
+        let columns = metrics::ICON_COLUMNS;
+        let launcher_width = columns * cell_w as u32 + (columns - 1) * self.layout_params.items_horizontal_gap;
+        self.rows_layout(&all, &visible, cell_h as u32, self.content_max_width().min(launcher_width))
+    }
+
+    fn layout_strip(&self) -> LayoutComputed {
+        let p = &self.layout_params;
+        let cell = metrics::STRIP_CELL;
+        let gap = metrics::STRIP_GAP;
+        let padding = p.window_padding as f32;
+        let per_row = (((self.content_max_width() as f32 + gap) / (cell + gap)) as u32)
+            .clamp(1, metrics::STRIP_MAX_COLUMNS) as usize;
+        let columns = self.items.len().clamp(1, per_row) as f32;
+        let min_width = Self::toolbar_width() + 200.0;
+        let content_width = (columns * cell + (columns - 1.0) * gap).max(min_width);
+        let top = padding + metrics::TOOLBAR_BUTTON + 10.0;
+        let rows = self.items.len().div_ceil(per_row).max(1) as f32;
+        let grid_height = rows * cell + (rows - 1.0) * gap;
+
+        let rects = (0..self.visible.len())
+            .map(|index| {
+                let row = index / per_row;
+                let in_row = (self.visible.len() - row * per_row).min(per_row) as f32;
+                let row_width = in_row * cell + (in_row - 1.0).max(0.0) * gap;
+                let x0 = padding + (content_width - row_width) / 2.0;
+                let col = (index % per_row) as f32;
+                Rect::from_min_size(
+                    Pos2::new(x0 + col * (cell + gap), top + row as f32 * (cell + gap)),
+                    Vec2::splat(cell),
+                )
+            })
+            .collect();
+        let caption_top = top + grid_height + 10.0;
+        LayoutComputed {
+            window_width: (content_width + padding * 2.0) as u32,
+            window_height: (caption_top + metrics::CAPTION_HEIGHT + padding) as u32,
+            item_rects: rects,
+            caption_rect: Some(Rect::from_min_size(
+                Pos2::new(padding, caption_top),
+                Vec2::new(content_width, metrics::CAPTION_HEIGHT),
+            )),
+            ..Default::default()
+        }
+    }
+
+    fn layout_list(&mut self) -> LayoutComputed {
+        let content_width = metrics::LIST_WIDTH;
+        let (search_rect, _, _) = self.header(content_width);
+        let top = search_rect.max.y + 10.0;
+        let max_rows = metrics::LIST_MAX_ROWS;
+        let shown = self.items.len().clamp(1, max_rows);
+
+        // Keep the selection inside the visible rows.
+        if self.selected_item < self.list_scroll {
+            self.list_scroll = self.selected_item;
+        } else if self.selected_item >= self.list_scroll + max_rows {
+            self.list_scroll = self.selected_item + 1 - max_rows;
+        }
+        self.list_scroll = self.list_scroll.min(self.visible.len().saturating_sub(max_rows));
+
+        let padding = self.layout_params.window_padding as f32;
+        let rects = (0..self.visible.len())
+            .map(|index| {
+                if index < self.list_scroll || index >= self.list_scroll + max_rows {
+                    return Rect::NOTHING;
+                }
+                let row = (index - self.list_scroll) as f32;
+                Rect::from_min_size(
+                    Pos2::new(padding, top + row * metrics::LIST_ROW),
+                    Vec2::new(content_width, metrics::LIST_ROW - 4.0),
+                )
+            })
+            .collect();
+        LayoutComputed {
+            window_width: (content_width + padding * 2.0) as u32,
+            window_height: (top + shown as f32 * metrics::LIST_ROW + padding) as u32,
+            search_rect: Some(search_rect),
+            item_rects: rects,
+            ..Default::default()
+        }
+    }
+
+    /// Carousel and fan: a wide stage, a dock of icons under it, then the
+    /// selected window's title.
+    fn layout_stage(&self) -> LayoutComputed {
+        let padding = self.layout_params.window_padding as f32;
+        let content_width = (self.content_max_width() as f32)
+            .clamp(metrics::STAGE_MIN_WIDTH, metrics::STAGE_MAX_WIDTH);
+        let stage = Rect::from_min_size(
+            Pos2::new(padding, padding + metrics::TOOLBAR_BUTTON + 4.0),
+            Vec2::new(content_width, metrics::STAGE_HEIGHT),
+        );
+
+        let cell = metrics::DOCK_CELL;
+        let gap = metrics::DOCK_GAP;
+        let fit = (((content_width + gap) / (cell + gap)) as usize).max(1);
+        let count = self.visible.len().min(fit);
+        // Slide the dock so the selection stays in view when it can't show every window.
+        let first = self
+            .selected_item
+            .saturating_sub(count / 2)
+            .min(self.visible.len().saturating_sub(count));
+        let dock_width = count as f32 * cell + count.saturating_sub(1) as f32 * gap;
+        let dock_x = padding + (content_width - dock_width) / 2.0;
+        let dock_y = stage.max.y + 12.0;
+        let rects = (0..self.visible.len())
+            .map(|index| {
+                if index < first || index >= first + count {
+                    return Rect::NOTHING;
+                }
+                Rect::from_min_size(
+                    Pos2::new(dock_x + (index - first) as f32 * (cell + gap), dock_y),
+                    Vec2::splat(cell),
+                )
+            })
+            .collect();
+        let caption_top = dock_y + cell + 8.0;
+        LayoutComputed {
+            window_width: (content_width + padding * 2.0) as u32,
+            window_height: (caption_top + metrics::CAPTION_HEIGHT + padding) as u32,
+            item_rects: rects,
+            caption_rect: Some(Rect::from_min_size(
+                Pos2::new(padding, caption_top),
+                Vec2::new(content_width, metrics::CAPTION_HEIGHT),
+            )),
+            stage_rect: Some(stage),
+            ..Default::default()
         }
     }
 }
@@ -480,6 +795,8 @@ fn pack_rows(widths: &[u32], max_width: u32, gap: u32) -> (Vec<Vec<u32>>, u32) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     fn state_with(windows: &[(&str, &str)]) -> GuiState {
@@ -490,6 +807,14 @@ mod tests {
             state.update_item_app_id(id as u32, app_id.to_string());
         }
         state
+    }
+
+    fn many(count: usize) -> Vec<(String, String)> {
+        (0..count).map(|i| (format!("window {i}"), format!("app{i}"))).collect()
+    }
+
+    fn refs(windows: &[(String, String)]) -> Vec<(&str, &str)> {
+        windows.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect()
     }
 
     #[test]
@@ -516,10 +841,9 @@ mod tests {
         state.reset_selected_item();
         state.push_query("TEXT");
         assert_eq!(state.get_selected_item_id(), Some(1));
-        state.pop_query();
-        state.pop_query();
-        state.pop_query();
-        state.pop_query();
+        for _ in 0..4 {
+            state.pop_query();
+        }
         state.push_query("disc");
         assert_eq!(state.get_selected_item_id(), Some(2));
         assert_eq!(state.get_numbered_item_id(2), None);
@@ -543,6 +867,16 @@ mod tests {
     }
 
     #[test]
+    fn activation_records_when_a_window_was_used() {
+        let mut state = state_with(&[("a", "x"), ("b", "y")]);
+        assert!(state.items.iter().all(|i| i.last_active().is_none()));
+        state.signal_item_activation(1);
+        assert_eq!(state.items[0].id, 1);
+        assert!(state.items[0].last_active().is_some());
+        assert!(state.items[1].last_active().is_none());
+    }
+
+    #[test]
     fn selection_wraps_both_ways() {
         let mut state = state_with(&[("a", "x"), ("b", "y")]);
         state.reset_selected_item();
@@ -553,19 +887,55 @@ mod tests {
     }
 
     #[test]
-    fn window_size_ignores_the_search_filter() {
-        let mut state = state_with(&[("a", "x"), ("b", "y"), ("c", "z")]);
-        let before = {
+    fn every_style_keeps_its_size_while_searching() {
+        for style in Style::ALL {
+            let mut state = state_with(&[("a", "x"), ("b", "y"), ("c", "z")]);
+            state.set_style_override(Some(style));
+            state.set_monitor_width(2560);
+            let before = {
+                let layout = state.calculate_layout();
+                (layout.computed.window_width, layout.computed.window_height)
+            };
+            state.push_query("a");
             let layout = state.calculate_layout();
-            (layout.computed.window_width, layout.computed.window_height)
-        };
-        state.push_query("a");
-        let layout = state.calculate_layout();
-        assert_eq!(
-            (layout.computed.window_width, layout.computed.window_height),
-            before
-        );
-        assert_eq!(layout.computed.item_rects.len(), 1);
+            assert_eq!(
+                (layout.computed.window_width, layout.computed.window_height),
+                before,
+                "{style:?}"
+            );
+            let shown = layout.computed.item_rects.iter().filter(|r| r.is_positive()).count();
+            assert_eq!(shown, 1, "{style:?}");
+        }
+    }
+
+    #[test]
+    fn every_style_keeps_items_and_toolbar_inside_the_window() {
+        let windows = many(30);
+        for style in Style::ALL {
+            let mut state = state_with(&refs(&windows));
+            state.set_style_override(Some(style));
+            state.set_monitor_width(2560);
+            state.reset_selected_item();
+            for _ in 0..20 {
+                state.select_next_item();
+            }
+            let layout = state.calculate_layout();
+            let window = Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(layout.computed.window_width as f32, layout.computed.window_height as f32),
+            );
+            for rect in layout.computed.item_rects.iter().filter(|r| r.is_positive()) {
+                assert!(window.contains_rect(*rect), "{style:?}: {rect:?} outside {window:?}");
+            }
+            for (_, rect) in &layout.computed.toolbar_rects {
+                assert!(window.contains_rect(*rect), "{style:?}: toolbar {rect:?} outside {window:?}");
+                if let Some(search) = layout.computed.search_rect {
+                    assert!(!search.intersects(*rect), "{style:?}: toolbar overlaps search");
+                }
+            }
+            let selected = layout.computed.item_rects[layout.selected_item.unwrap()];
+            assert!(selected.is_positive(), "{style:?}: selection scrolled out of view");
+        }
     }
 
     #[test]
@@ -578,7 +948,9 @@ mod tests {
     #[test]
     fn select_vertical_moves_between_rows() {
         let mut state = state_with(&[("a", "x"), ("b", "y"), ("c", "z")]);
+        state.set_style_override(Some(Style::Grid));
         state.layout_params.window_raw_max_width = 400;
+        state.layout_params.min_window_width = 0;
         state.reset_selected_item();
         state.calculate_layout();
         let first_row_y = state.layout_computed.item_rects[0].min.y;
@@ -589,5 +961,75 @@ mod tests {
         assert_eq!(state.get_selected_item_id(), Some(2));
         state.select_vertical(false);
         assert_ne!(state.get_selected_item_id(), Some(2));
+    }
+
+    /// Steps a one-card move at 60 fps and measures it: it must never move
+    /// backward or past the target, take no frame step over a quarter of the
+    /// distance, look finished (within 5%) by 0.25 s and stop by 0.5 s.
+    #[test]
+    fn selection_animation_is_smooth_and_settles() {
+        let frame = 1.0 / 60.0;
+        let mut position = 0.0;
+        let mut steps = Vec::new();
+        let mut frames = 0;
+        let mut looks_done_at = None;
+        while position != 1.0 {
+            let next = approach(position, 1.0, frame);
+            steps.push(next - position);
+            position = next;
+            frames += 1;
+            if position >= 0.95 && looks_done_at.is_none() {
+                looks_done_at = Some(frames as f32 * frame);
+            }
+            assert!(frames < 600, "never settled");
+        }
+        let looks_done_at = looks_done_at.unwrap();
+        assert!(looks_done_at <= 0.25, "95% at {looks_done_at} s");
+        assert!(steps.iter().all(|&s| s >= 0.0), "moved backward");
+        assert!(position <= 1.0, "overshot");
+        let max_step = steps.iter().cloned().fold(0.0, f32::max);
+        assert!(max_step < 0.25, "max step {max_step}");
+        assert!(frames as f32 * frame < 0.5, "took {} s", frames as f32 * frame);
+    }
+
+    #[test]
+    fn grid_jumps_on_wrap_but_carousel_animates() {
+        let windows = many(8);
+
+        let mut grid = state_with(&refs(&windows));
+        grid.set_style_override(Some(Style::Grid));
+        grid.reset_selected_item();
+        grid.select_previous_item();
+        grid.select_previous_item();
+        assert_eq!(grid.selection_position, 7.0);
+
+        let mut carousel = state_with(&refs(&windows));
+        carousel.set_style_override(Some(Style::Carousel));
+        carousel.reset_selected_item();
+        carousel.select_previous_item();
+        carousel.select_previous_item();
+        assert_eq!(carousel.selection_position, 1.0);
+        let start = Instant::now();
+        carousel.tick(start);
+        assert!(carousel.tick(start + Duration::from_millis(16)));
+        assert!(carousel.selection_position > 1.0 && carousel.selection_position < 7.0);
+    }
+
+    #[test]
+    fn opening_animation_finishes() {
+        let mut state = state_with(&[("a", "x"), ("b", "y")]);
+        state.reset_selected_item();
+        let start = Instant::now();
+        state.tick(start);
+        assert!(state.is_animating());
+        assert!(!state.tick(start + Duration::from_millis(200)));
+    }
+
+    #[test]
+    fn preview_capture_size_keeps_aspect_within_limits() {
+        let state = GuiState::default();
+        assert_eq!(state.calculate_preview_size((1920, 1080)), (640, PREVIEW_HEIGHT));
+        assert_eq!(state.calculate_preview_size((5000, 500)), (PREVIEW_HEIGHT * 12 / 5, PREVIEW_HEIGHT));
+        assert_eq!(state.calculate_preview_size((300, 2000)), (PREVIEW_HEIGHT / 2, PREVIEW_HEIGHT));
     }
 }

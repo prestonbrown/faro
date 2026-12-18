@@ -1,5 +1,6 @@
 pub mod config_worker;
 pub mod daemon;
+pub mod draw;
 pub mod gui;
 pub mod gui_state;
 pub mod icon_helper;

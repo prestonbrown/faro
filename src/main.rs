@@ -1,6 +1,6 @@
 use alttabway::{
     daemon::Daemon,
-    ipc::{AlttabwayIpc, Direction, IpcCommand, Modifier},
+    ipc::{AlttabwayIpc, Direction, IpcCommand, Modifier, Style},
 };
 use clap::{ArgGroup, Parser, Subcommand};
 
@@ -36,6 +36,10 @@ enum Commands {
         /// click, close with Escape
         #[arg(long, conflicts_with = "modifiers_held")]
         pinned: bool,
+
+        /// Layout for this opening; defaults to `style` in the config file
+        #[arg(long, value_enum)]
+        style: Option<Style>,
     },
 }
 
@@ -58,6 +62,7 @@ async fn main() {
             previous,
             modifiers_held,
             pinned,
+            style,
         } => {
             let direction = if *next {
                 Some(Direction::Next)
@@ -76,6 +81,7 @@ async fn main() {
                 } else {
                     modifiers_held.clone()
                 },
+                style: *style,
             })
             .await
             {

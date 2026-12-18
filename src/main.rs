@@ -44,6 +44,13 @@ enum Commands {
 
     /// Close the switcher without switching windows
     Hide,
+
+    /// Bind Alt+Tab to Faro and start the daemon at login (the daemon does this
+    /// on its first run)
+    Bind,
+
+    /// Give Alt+Tab back to COSMIC's switcher and stop starting at login
+    Unbind,
 }
 
 #[tokio::main(flavor = "multi_thread")]
@@ -58,6 +65,19 @@ async fn main() {
             tracing::debug!("requesting daemon start");
             if let Err(err) = Daemon::start().await {
                 tracing::info!("Exiting: {}", err);
+            }
+        }
+        Commands::Bind => {
+            if let Err(err) = faro::setup::install() {
+                eprintln!("faro bind: {err:#}");
+                std::process::exit(1);
+            }
+            println!("Alt+Tab opens Faro. Faro starts at login.");
+        }
+        Commands::Unbind => {
+            if let Err(err) = faro::setup::uninstall() {
+                eprintln!("faro unbind: {err:#}");
+                std::process::exit(1);
             }
         }
         Commands::Hide => {
@@ -94,10 +114,11 @@ async fn main() {
             .await
             {
                 Ok(response) => tracing::info!("{:?}", response),
-                Err(err) => tracing::warn!(
-                    "Please check if the faro daemon is running. Error: {}",
-                    err
-                ),
+                Err(err) => {
+                    // Non-zero exit lets the Alt+Tab binding fall back to COSMIC's switcher.
+                    tracing::warn!("Please check if the faro daemon is running. Error: {}", err);
+                    std::process::exit(1);
+                }
             }
         }
     }

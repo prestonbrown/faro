@@ -1,0 +1,11 @@
+#!/bin/sh
+# Stops running daemons. Users' Alt+Tab bindings fall back to COSMIC's own
+# switcher once /usr/bin/faro is gone; `faro unbind` before removal cleans
+# them up entirely.
+set -e
+
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+    pkill -x faro >/dev/null 2>&1 || true
+fi
+
+exit 0

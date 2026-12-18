@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Faro
+Comment=Alt+Tab window switcher
+Exec=/usr/bin/faro daemon
+OnlyShowIn=COSMIC;
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

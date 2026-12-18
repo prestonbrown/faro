@@ -41,48 +41,42 @@ Pick a layout with the buttons in the top right corner of the switcher. Faro rem
 
 Releases are on the [releases page](https://github.com/prestonbrown/faro/releases).
 
-Debian, Ubuntu, Pop!_OS:
+### Debian, Ubuntu, Pop!_OS
 
 ```sh
-sudo apt install ./faro_0.5.0_amd64.deb
+sudo apt install ./faro_0.5.1_amd64.deb
 ```
 
-Other distributions: extract `faro-x86_64-linux.tar.gz` and copy `faro` to a directory on your `PATH`, such as `~/.local/bin`.
+That's all. Faro starts for everyone logged in to COSMIC, and at every login after that. The first time it runs for a user, it binds Alt+Tab and Shift+Alt+Tab in that user's COSMIC shortcuts.
 
-From source (needs Rust and the Wayland and xkbcommon headers; on Debian and Ubuntu, `libwayland-dev` and `libxkbcommon-dev`):
+### Other distributions
+
+Extract `faro-x86_64-linux.tar.gz`, copy `faro` to a directory such as `~/.local/bin`, and run `faro daemon` once. On its first run Faro binds Alt+Tab and adds itself to `~/.config/autostart`.
+
+### From source
+
+Needs Rust and the Wayland and xkbcommon headers (`libwayland-dev` and `libxkbcommon-dev` on Debian and Ubuntu).
 
 ```sh
 cargo install --locked --git https://github.com/prestonbrown/faro
+faro daemon &
 ```
 
-## Setup
+## How the Alt+Tab binding works
 
-Faro has two parts: `faro daemon` runs in the background and keeps the previews current, and `faro show` opens the switcher.
+Faro adds these two lines to `~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions`, keeping any other entries in the file:
 
-1. Start the daemon at login. Create `~/.config/autostart/faro.desktop`:
+```ron
+WindowSwitcher: "/usr/bin/faro show --next || cosmic-launcher alt-tab",
+WindowSwitcherPrevious: "/usr/bin/faro show --previous || cosmic-launcher shift-alt-tab",
+```
 
-   ```ini
-   [Desktop Entry]
-   Type=Application
-   Name=Faro
-   Exec=faro daemon
-   NoDisplay=true
-   ```
+- If Faro isn't running, or has been uninstalled, Alt+Tab opens COSMIC's own switcher.
+- If Alt+Tab is already bound to another program, Faro leaves it alone.
+- Faro binds it only once. If you remove the lines later, Faro won't add them back.
+- The previous file is saved as `system_actions.faro-backup`.
 
-   To start it now without logging out, run `faro daemon &`.
-
-2. Bind Alt+Tab. In `~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions`, set:
-
-   ```ron
-   {
-       WindowSwitcher: "faro show --next",
-       WindowSwitcherPrevious: "faro show --previous",
-   }
-   ```
-
-   If the file already has entries, add these two lines inside the braces. If COSMIC can't find `faro`, use the full path, such as `/usr/bin/faro`.
-
-To go back to COSMIC's built-in switcher, remove those two lines.
+`faro unbind` removes the lines and stops Faro from starting at login. `faro bind` adds them back.
 
 ## Keys
 

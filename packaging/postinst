@@ -1,0 +1,23 @@
+#!/bin/sh
+# Starts (or restarts, on upgrade) Faro for users already logged in to COSMIC,
+# so Alt+Tab works without logging out. Everyone else gets it at next login
+# from /etc/xdg/autostart/faro.desktop. On its first run the daemon binds
+# Alt+Tab in that user's COSMIC shortcuts.
+set -e
+
+if [ "$1" = "configure" ]; then
+    loginctl list-users --no-legend 2>/dev/null | while read -r uid user _; do
+        pgrep -u "$uid" -x cosmic-session >/dev/null 2>&1 || continue
+        run="/run/user/$uid"
+        sock=$(ls "$run" 2>/dev/null | grep -E '^wayland-[0-9]+$' | sort -V | head -n 1)
+        [ -n "$sock" ] || continue
+        home=$(getent passwd "$user" | cut -d: -f6)
+        pkill -u "$uid" -x faro >/dev/null 2>&1 || true
+        sleep 0.2
+        runuser -u "$user" -- env HOME="$home" XDG_RUNTIME_DIR="$run" \
+            WAYLAND_DISPLAY="$sock" XDG_CURRENT_DESKTOP=COSMIC \
+            setsid -f /usr/bin/faro daemon </dev/null >/dev/null 2>&1 || true
+    done
+fi
+
+exit 0

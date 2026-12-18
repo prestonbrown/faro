@@ -7,6 +7,7 @@ pub mod icon_helper;
 pub mod image_resizer;
 pub mod ipc;
 pub mod renderer;
+pub mod setup;
 pub mod theme;
 pub mod timer;
 pub mod wayland_client;

@@ -20,14 +20,17 @@ deb="$stage/deb"
 install -Dm755 target/release/faro "$deb/usr/bin/faro"
 install -Dm644 README.md "$deb/usr/share/doc/faro/README.md"
 install -Dm644 LICENSE "$deb/usr/share/doc/faro/copyright"
+install -Dm644 packaging/faro-autostart.desktop "$deb/etc/xdg/autostart/faro.desktop"
 mkdir -p "$deb/DEBIAN"
+install -m755 packaging/postinst packaging/postrm "$deb/DEBIAN/"
+echo /etc/xdg/autostart/faro.desktop > "$deb/DEBIAN/conffiles"
 cat > "$deb/DEBIAN/control" <<CONTROL
 Package: faro
 Version: $version
 Section: x11
 Priority: optional
 Architecture: amd64
-Depends: libc6 (>= 2.35), libxkbcommon0, libwayland-client0
+Depends: libc6 (>= 2.35), libxkbcommon0, libwayland-client0, procps
 Recommends: libvulkan1 | libegl1
 Maintainer: Preston Brown <pbrown@brown-house.net>
 Homepage: https://github.com/prestonbrown/faro

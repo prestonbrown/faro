@@ -1,0 +1,358 @@
+//! First-run setup: binds Alt+Tab in the user's COSMIC shortcuts and makes sure
+//! the daemon starts at login. Runs once per user; `faro unbind` reverses it.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+const NEXT_ACTION: &str = "WindowSwitcher";
+const PREVIOUS_ACTION: &str = "WindowSwitcherPrevious";
+const SYSTEM_AUTOSTART: &str = "/etc/xdg/autostart/faro.desktop";
+
+/// Shell commands for the two switcher actions. COSMIC runs them with
+/// `/bin/sh -c`; when Faro isn't running or is uninstalled, the built-in
+/// switcher opens instead.
+pub fn binding_commands(exe: &Path) -> (String, String) {
+    let exe = shell_quote(&exe.to_string_lossy());
+    (
+        format!("{exe} show --next || cosmic-launcher alt-tab"),
+        format!("{exe} show --previous || cosmic-launcher shift-alt-tab"),
+    )
+}
+
+fn shell_quote(s: &str) -> String {
+    if s.chars().all(|c| c.is_ascii_alphanumeric() || "/._-+".contains(c)) {
+        s.to_string()
+    } else {
+        format!("'{}'", s.replace('\'', r"'\''"))
+    }
+}
+
+fn ron_string(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', r"\\").replace('"', "\\\""))
+}
+
+/// How an existing binding for one action relates to Faro.
+#[derive(Debug, PartialEq)]
+enum Existing {
+    Absent,
+    Faro,
+    /// Bound to something else the user chose; left alone.
+    Other,
+}
+
+/// Finds `Action: "value",` on its own line; returns the line index and value.
+fn find_action<'a>(lines: &[&'a str], action: &str) -> Option<(usize, &'a str)> {
+    lines.iter().enumerate().find_map(|(i, line)| {
+        let (key, rest) = line.trim().split_once(':')?;
+        (key.trim() == action).then(|| (i, rest.trim().trim_end_matches(',').trim()))
+    })
+}
+
+fn classify(value: Option<&str>) -> Existing {
+    match value {
+        None => Existing::Absent,
+        Some(v) if v.contains("faro") => Existing::Faro,
+        Some(v) if v.trim_matches('"').starts_with("cosmic-launcher ") => Existing::Absent,
+        Some(_) => Existing::Other,
+    }
+}
+
+/// Outcome of editing the shortcuts file.
+#[derive(Debug, PartialEq)]
+pub enum BindResult {
+    /// New file contents to write.
+    Write(String),
+    AlreadyBound,
+    /// The user bound Alt+Tab to another program; Faro doesn't take it over.
+    TakenByOther,
+}
+
+/// Returns the shortcuts file with both switcher actions pointing at Faro,
+/// keeping every other entry as written.
+pub fn bind(existing: Option<&str>, next: &str, previous: &str) -> BindResult {
+    let text = existing.unwrap_or("").trim();
+    let text = if text.is_empty() { "{\n}" } else { text };
+    let lines: Vec<&str> = text.lines().collect();
+
+    let wanted = [(NEXT_ACTION, next), (PREVIOUS_ACTION, previous)];
+    let found: Vec<_> = wanted.iter().map(|(a, _)| find_action(&lines, a)).collect();
+    let states: Vec<_> = found.iter().map(|f| classify(f.map(|(_, v)| v))).collect();
+
+    if states.contains(&Existing::Other) {
+        return BindResult::TakenByOther;
+    }
+    let current_values: Vec<_> = found.iter().map(|f| f.map(|(_, v)| v)).collect();
+    if wanted
+        .iter()
+        .zip(&current_values)
+        .all(|((_, cmd), v)| *v == Some(ron_string(cmd).as_str()))
+    {
+        return BindResult::AlreadyBound;
+    }
+
+    let mut out: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    let mut missing = Vec::new();
+    for ((action, cmd), f) in wanted.iter().zip(&found) {
+        let entry = format!("    {action}: {},", ron_string(cmd));
+        match f {
+            Some((i, _)) => out[*i] = entry,
+            None => missing.push(entry),
+        }
+    }
+    if !missing.is_empty() {
+        let Some(close) = out.iter().rposition(|l| l.trim() == "}") else {
+            return BindResult::Write(fresh_file(next, previous));
+        };
+        // The entry before the insertion point needs a trailing comma.
+        if let Some(prev) = out[..close].iter_mut().rev().find(|l| !l.trim().is_empty()) {
+            let t = prev.trim_end();
+            if !t.ends_with(',') && !t.ends_with('{') {
+                *prev = format!("{t},");
+            }
+        }
+        for (k, entry) in missing.into_iter().enumerate() {
+            out.insert(close + k, entry);
+        }
+    }
+    BindResult::Write(out.join("\n") + "\n")
+}
+
+fn fresh_file(next: &str, previous: &str) -> String {
+    format!(
+        "{{\n    {NEXT_ACTION}: {},\n    {PREVIOUS_ACTION}: {},\n}}\n",
+        ron_string(next),
+        ron_string(previous)
+    )
+}
+
+/// Removes Faro's two entries, so COSMIC's own switcher is used again.
+/// Returns `None` when there is nothing of Faro's to remove.
+pub fn unbind(existing: &str) -> Option<String> {
+    let mut removed = false;
+    let kept: Vec<&str> = existing
+        .lines()
+        .filter(|line| {
+            let ours = [NEXT_ACTION, PREVIOUS_ACTION].iter().any(|a| {
+                find_action(&[line], a).is_some_and(|(_, v)| classify(Some(v)) == Existing::Faro)
+            });
+            removed |= ours;
+            !ours
+        })
+        .collect();
+    removed.then(|| kept.join("\n") + "\n")
+}
+
+/// An XDG base directory: the variable if it holds an absolute path, else
+/// `$HOME/<fallback>` (the spec says to ignore empty or relative values).
+fn xdg_dir(var: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>, fallback: &str) -> Option<PathBuf> {
+    var.map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| home.map(PathBuf::from).filter(|h| h.is_absolute()).map(|h| h.join(fallback)))
+}
+
+fn config_home() -> Option<PathBuf> {
+    xdg_dir(std::env::var_os("XDG_CONFIG_HOME"), std::env::var_os("HOME"), ".config")
+}
+
+fn state_home() -> Option<PathBuf> {
+    xdg_dir(std::env::var_os("XDG_STATE_HOME"), std::env::var_os("HOME"), ".local/state")
+}
+
+fn shortcuts_path() -> Option<PathBuf> {
+    Some(config_home()?.join("cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions"))
+}
+
+fn user_autostart_path() -> Option<PathBuf> {
+    Some(config_home()?.join("autostart/faro.desktop"))
+}
+
+fn marker_path() -> Option<PathBuf> {
+    Some(state_home()?.join("faro/setup-done"))
+}
+
+fn is_cosmic() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP")
+        .is_ok_and(|d| d.split(':').any(|p| p.eq_ignore_ascii_case("cosmic")))
+}
+
+/// Writes `contents` to `path`, keeping one backup of what was there.
+fn write_with_backup(path: &Path, contents: &str) -> anyhow::Result<()> {
+    if path.exists() {
+        fs::copy(path, path.with_extension("faro-backup"))?;
+    }
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("faro-tmp");
+    fs::write(&tmp, contents)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Binds Alt+Tab and sets up autostart for this user.
+pub fn install() -> anyhow::Result<()> {
+    let exe = std::env::current_exe()?;
+    let (next, previous) = binding_commands(&exe);
+    let path = shortcuts_path().ok_or_else(|| anyhow::anyhow!("no home directory"))?;
+    let existing = fs::read_to_string(&path).ok();
+    match bind(existing.as_deref(), &next, &previous) {
+        BindResult::Write(contents) => {
+            write_with_backup(&path, &contents)?;
+            tracing::info!("bound Alt+Tab to Faro in {}", path.display());
+        }
+        BindResult::AlreadyBound => {}
+        BindResult::TakenByOther => {
+            tracing::warn!("Alt+Tab is bound to another program in {}; left as is", path.display())
+        }
+    }
+
+    // A package install provides a system autostart entry; otherwise add the user's own.
+    if let Some(autostart) = user_autostart_path() {
+        let system = Path::new(SYSTEM_AUTOSTART).exists();
+        if system && is_our_autostart_override(&autostart) {
+            fs::remove_file(&autostart)?;
+        } else if !system && !autostart.exists() {
+            write_with_backup(
+                &autostart,
+                &format!(
+                    "[Desktop Entry]\nType=Application\nName=Faro\nComment=Window switcher\nExec={} daemon\nNoDisplay=true\n",
+                    shell_quote(&exe.to_string_lossy())
+                ),
+            )?;
+        }
+    }
+
+    if let Some(marker) = marker_path() {
+        if let Some(dir) = marker.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        fs::write(marker, env!("CARGO_PKG_VERSION"))?;
+    }
+    Ok(())
+}
+
+fn is_our_autostart_override(path: &Path) -> bool {
+    fs::read_to_string(path).is_ok_and(|s| s.contains("Name=Faro") && s.contains("Hidden=true"))
+}
+
+/// Restores COSMIC's switcher and stops the daemon from starting at login.
+pub fn uninstall() -> anyhow::Result<()> {
+    if let Some(path) = shortcuts_path()
+        && let Ok(existing) = fs::read_to_string(&path)
+        && let Some(contents) = unbind(&existing)
+    {
+        write_with_backup(&path, &contents)?;
+        println!("Alt+Tab opens COSMIC's switcher again.");
+    }
+    if let Some(autostart) = user_autostart_path() {
+        if Path::new(SYSTEM_AUTOSTART).exists() {
+            // Hides the package's entry for this user (XDG autostart spec).
+            write_with_backup(&autostart, "[Desktop Entry]\nType=Application\nName=Faro\nHidden=true\n")?;
+        } else if autostart.exists() {
+            fs::remove_file(&autostart)?;
+        }
+        println!("Faro will no longer start at login.");
+    }
+    // The marker stays, so the daemon won't bind Alt+Tab again on its own.
+    if let Some(marker) = marker_path() {
+        if let Some(dir) = marker.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        fs::write(marker, env!("CARGO_PKG_VERSION"))?;
+    }
+    Ok(())
+}
+
+/// Called when the daemon starts: sets things up the first time only.
+pub fn first_run() {
+    if !is_cosmic() {
+        return;
+    }
+    let Some(marker) = marker_path() else { return };
+    if marker.exists() {
+        return;
+    }
+    if let Err(err) = install() {
+        tracing::warn!("first-run setup failed: {err:#}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NEXT: &str = "/usr/bin/faro show --next || cosmic-launcher alt-tab";
+    const PREV: &str = "/usr/bin/faro show --previous || cosmic-launcher shift-alt-tab";
+
+    fn written(r: BindResult) -> String {
+        match r {
+            BindResult::Write(s) => s,
+            other => panic!("expected a write, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn creates_the_file_when_missing() {
+        let out = written(bind(None, NEXT, PREV));
+        assert_eq!(
+            out,
+            "{\n    WindowSwitcher: \"/usr/bin/faro show --next || cosmic-launcher alt-tab\",\n    WindowSwitcherPrevious: \"/usr/bin/faro show --previous || cosmic-launcher shift-alt-tab\",\n}\n"
+        );
+    }
+
+    #[test]
+    fn keeps_other_entries_and_adds_a_missing_comma() {
+        let existing = "{\n    Terminal: \"ghostty\"\n}\n";
+        let out = written(bind(Some(existing), NEXT, PREV));
+        assert!(out.starts_with("{\n    Terminal: \"ghostty\",\n    WindowSwitcher: "), "{out}");
+        assert!(out.trim_end().ends_with('}'));
+    }
+
+    #[test]
+    fn replaces_an_older_faro_binding_and_is_then_stable() {
+        let existing = "{\n    WindowSwitcher: \"/old/faro show --next\",\n    WindowSwitcherPrevious: \"/old/faro show --previous\",\n}\n";
+        let out = written(bind(Some(existing), NEXT, PREV));
+        assert!(!out.contains("/old/"));
+        assert_eq!(out.matches("WindowSwitcher:").count(), 1);
+        assert_eq!(bind(Some(&out), NEXT, PREV), BindResult::AlreadyBound);
+    }
+
+    #[test]
+    fn takes_over_the_stock_launcher_binding() {
+        let existing = "{\n    WindowSwitcher: \"cosmic-launcher alt-tab\",\n}\n";
+        let out = written(bind(Some(existing), NEXT, PREV));
+        assert!(!out.contains("\"cosmic-launcher alt-tab\""));
+        assert!(out.contains("WindowSwitcherPrevious:"));
+    }
+
+    #[test]
+    fn leaves_a_binding_to_another_program_alone() {
+        let existing = "{\n    WindowSwitcher: \"rofi -show window\",\n}\n";
+        assert_eq!(bind(Some(existing), NEXT, PREV), BindResult::TakenByOther);
+    }
+
+    #[test]
+    fn unbind_removes_only_faro_entries() {
+        let bound = written(bind(Some("{\n    Terminal: \"ghostty\",\n}\n"), NEXT, PREV));
+        let out = unbind(&bound).unwrap();
+        assert_eq!(out, "{\n    Terminal: \"ghostty\",\n}\n");
+        assert_eq!(unbind(&out), None);
+    }
+
+    #[test]
+    fn empty_or_relative_xdg_values_fall_back_to_home() {
+        let home = Some("/home/u".into());
+        assert_eq!(xdg_dir(Some("".into()), home.clone(), ".config"), Some("/home/u/.config".into()));
+        assert_eq!(xdg_dir(Some("rel".into()), home.clone(), ".config"), Some("/home/u/.config".into()));
+        assert_eq!(xdg_dir(Some("/x".into()), home, ".config"), Some("/x".into()));
+        assert_eq!(xdg_dir(None, Some("".into()), ".config"), None);
+    }
+
+    #[test]
+    fn quotes_paths_with_spaces_for_the_shell() {
+        let (next, _) = binding_commands(Path::new("/home/a b/faro"));
+        assert_eq!(next, "'/home/a b/faro' show --next || cosmic-launcher alt-tab");
+    }
+}

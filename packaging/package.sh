@@ -4,7 +4,7 @@
 set -euo pipefail
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-cargo build --locked --release
+cargo build --locked --release --workspace
 rm -rf dist && mkdir -p dist
 
 stage=$(mktemp -d)
@@ -12,12 +12,13 @@ trap 'rm -rf "$stage"' EXIT
 
 # Tarball: the binary plus the files a user needs to read.
 mkdir -p "$stage/faro"
-cp target/release/faro README.md LICENSE "$stage/faro/"
+cp target/release/faro target/release/faro-settings README.md LICENSE "$stage/faro/"
 tar -C "$stage" -czf dist/faro-x86_64-linux.tar.gz faro
 
 # Debian package.
 deb="$stage/deb"
 install -Dm755 target/release/faro "$deb/usr/bin/faro"
+install -Dm755 target/release/faro-settings "$deb/usr/bin/faro-settings"
 install -Dm644 README.md "$deb/usr/share/doc/faro/README.md"
 install -Dm644 LICENSE "$deb/usr/share/doc/faro/copyright"
 install -Dm644 packaging/faro-autostart.desktop "$deb/etc/xdg/autostart/faro.desktop"
@@ -30,7 +31,7 @@ Version: $version
 Section: x11
 Priority: optional
 Architecture: amd64
-Depends: libc6 (>= 2.35), libxkbcommon0, libwayland-client0, procps
+Depends: libc6 (>= 2.35), libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libfontconfig1, procps
 Recommends: libvulkan1 | libegl1, libnotify-bin
 Maintainer: Preston Brown <pbrown@brown-house.net>
 Homepage: https://github.com/prestonbrown/faro

@@ -60,6 +60,12 @@ impl DesktopEntry {
         &self.path
     }
 
+    /// The file name without `.desktop`, which is also an app id that
+    /// matches this entry.
+    pub fn app_id(&self) -> &str {
+        &self.stem
+    }
+
     /// The unlocalized `Name=` value.
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
@@ -119,6 +125,19 @@ impl IconHelper {
         }
         *cache = (Instant::now(), Arc::new(Self::load_desktop_entries()));
         find_entry(&cache.1, app_id).cloned()
+    }
+
+    /// Every installed application, as of the last read.
+    pub fn installed_entries() -> Arc<Vec<DesktopEntry>> {
+        DESKTOP_ENTRIES.lock().unwrap().1.clone()
+    }
+
+    /// The icon file for the app whose windows report `app_id`, if one is installed.
+    pub fn icon_path_for_app_id(app_id: &str) -> Option<PathBuf> {
+        Self::icon_name_for_app_id(app_id)
+            .into_iter()
+            .chain([app_id.to_owned(), app_id.to_lowercase()])
+            .find_map(|name| Self::resolve_icon_path(&name))
     }
 
     /// Themes searched in order; COSMIC's own first, hicolor as the spec's fallback.

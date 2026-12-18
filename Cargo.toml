@@ -1,3 +1,6 @@
+[workspace]
+members = [".", "faro-settings"]
+
 [package]
 name = "faro"
 version = "0.6.1"

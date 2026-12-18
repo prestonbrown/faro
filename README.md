@@ -6,7 +6,7 @@ Faro is an Alt+Tab window switcher for the COSMIC desktop. It shows a live previ
 
 ## Layouts
 
-Pick a layout with the buttons in the top right corner of the switcher. Faro remembers your choice. You can also set it in the config file, or pass `--style` for a single opening.
+Pick a layout with the buttons in the top right corner of the switcher. The gear after them opens the [settings window](#settings). Faro remembers your choice. You can also set it in the config file, or pass `--style` for a single opening.
 
 | Style | Shows |
 |---|---|
@@ -109,6 +109,7 @@ You can also click a window to switch to it. In the grid layout, the × on a thu
 | `faro daemon` | Runs Faro. Started at login; binds Alt+Tab on its first run |
 | `faro show` | Opens the switcher. Needs the daemon running |
 | `faro hide` | Closes the switcher without switching |
+| `faro settings` | Opens the settings window |
 | `faro bind` | Binds Alt+Tab and starts Faro at login |
 | `faro unbind` | Gives Alt+Tab back to COSMIC and stops starting at login |
 
@@ -118,6 +119,15 @@ Options for `faro show`:
 - `--style <style>`: use this layout for one opening.
 - `--modifiers-held <keys>`: keys that must stay held to keep it open. Comma-separated from `ctrl`, `alt`, `shift`, `super`; default `alt`.
 - `--stay-open`: stay open after the keys are released. Pick with Enter or a click, close with Escape.
+
+## Settings
+
+A settings window edits the config file. Open it with `faro settings` or the gear in the switcher's toolbar.
+
+- Changes apply immediately; there is no Apply button.
+- It covers the layout, maximum width, blur, pinned apps, sizes, the Alt+Tab binding and the render backend.
+- "Reset to defaults" removes the keys Faro owns and keeps the rest of the file.
+- "Show switcher" opens the switcher so you can see a change.
 
 ## Configuration
 
@@ -163,7 +173,7 @@ Faro doesn't support other desktops yet.
 ## Development
 
 ```sh
-cargo test            # unit tests, as CI runs them
+cargo test --workspace  # unit tests, as CI runs them
 cargo run -- daemon   # run a build in place of the installed daemon (stop that one first)
 packaging/package.sh  # build dist/faro-x86_64-linux.tar.gz and dist/faro_<version>_amd64.deb
 ```

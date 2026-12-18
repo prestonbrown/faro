@@ -1,0 +1,17 @@
+[package]
+name = "faro-settings"
+version = "0.6.1"
+edition = "2024"
+description = "Settings window for Faro"
+repository = "https://github.com/prestonbrown/faro"
+license = "LGPL-3.0-only"
+
+[[bin]]
+name = "faro-settings"
+path = "src/main.rs"
+
+[dependencies]
+faro = { path = ".." }
+anyhow = "1.0.100"
+toml_edit = "0.25.22"
+libcosmic = { git = "https://github.com/pop-os/libcosmic.git", rev = "1f8d8786940cc6db59d412153c5a03f69a20375c", default-features = false, features = ["winit", "wayland", "tokio"] }

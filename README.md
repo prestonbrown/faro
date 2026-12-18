@@ -55,14 +55,14 @@ That's all. Faro starts for everyone logged in to COSMIC, and at every login aft
 
 ### Other distributions
 
-Extract `faro-x86_64-linux.tar.gz`, copy `faro` to a directory such as `~/.local/bin`, and run `faro daemon` once. On its first run Faro binds Alt+Tab and adds itself to `~/.config/autostart`.
+Extract `faro-x86_64-linux.tar.gz`, copy `faro` and `faro-settings` to a directory such as `~/.local/bin`, and run `faro daemon` once. On its first run Faro binds Alt+Tab and adds itself to `~/.config/autostart`.
 
 ### From source
 
 Needs Rust and the Wayland and xkbcommon headers (`libwayland-dev` and `libxkbcommon-dev` on Debian and Ubuntu).
 
 ```sh
-cargo install --locked --git https://github.com/prestonbrown/faro
+cargo install --locked --git https://github.com/prestonbrown/faro faro faro-settings
 faro daemon &
 ```
 
@@ -178,7 +178,7 @@ cargo run -- daemon   # run a build in place of the installed daemon (stop that 
 packaging/package.sh  # build dist/faro-x86_64-linux.tar.gz and dist/faro_<version>_amd64.deb
 ```
 
-Releases: bump `version` in `Cargo.toml`, commit, and push a `v<version>` tag. The release workflow runs the tests, builds both packages and attaches them to a GitHub release.
+Releases: bump `version` under `[workspace.package]` in `Cargo.toml`, commit, and push a `v<version>` tag. The release workflow runs the tests, builds both packages and attaches them to a GitHub release.
 
 ## Credits
 

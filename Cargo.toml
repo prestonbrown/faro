@@ -1,9 +1,12 @@
 [workspace]
 members = [".", "faro-settings"]
 
+[workspace.package]
+version = "0.6.1"
+
 [package]
 name = "faro"
-version = "0.6.1"
+version.workspace = true
 edition = "2024"
 description = "Alt+Tab window switcher for COSMIC with live window previews"
 repository = "https://github.com/prestonbrown/faro"

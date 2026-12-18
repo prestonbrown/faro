@@ -1,6 +1,6 @@
 [package]
 name = "faro-settings"
-version = "0.6.1"
+version.workspace = true
 edition = "2024"
 description = "Settings window for Faro"
 repository = "https://github.com/prestonbrown/faro"
@@ -13,5 +13,7 @@ path = "src/main.rs"
 [dependencies]
 faro = { path = ".." }
 anyhow = "1.0.100"
+tokio = { version = "1", features = ["rt"] }
 toml_edit = "0.25.22"
-libcosmic = { git = "https://github.com/pop-os/libcosmic.git", rev = "1f8d8786940cc6db59d412153c5a03f69a20375c", default-features = false, features = ["winit", "wayland", "tokio"] }
+toml = "1.1.2"
+libcosmic = { git = "https://github.com/pop-os/libcosmic.git", rev = "b713738bb8d950d951d95b7b4b56da9839bffd73", default-features = false, features = ["winit", "wayland", "tokio", "single-instance"] }

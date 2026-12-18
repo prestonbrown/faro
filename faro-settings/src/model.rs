@@ -1,8 +1,14 @@
 //! The settings window's state changes, free of any UI toolkit: what each
 //! control edits, its limits, and how the pinned list and app picker behave.
 
+use std::{
+    fs,
+    path::PathBuf,
+    time::SystemTime,
+};
+
 use faro::{
-    config_worker::{Config, RenderBackend},
+    config_worker::{self, Config, RenderBackend},
     ipc::Style,
 };
 
@@ -49,10 +55,14 @@ impl NumField {
         }
     }
 
-    /// Smallest and largest value the spin button allows.
-    pub fn range(self) -> (i32, i32) {
+    /// Smallest and largest value the spin button allows; Max width's range
+    /// follows its unit.
+    pub fn range(self, config: &Config) -> (i32, i32) {
         match self {
-            NumField::MaxWidth => (1, 10_000),
+            NumField::MaxWidth => match width_unit(config.window.max_width) {
+                WidthUnit::Percent => (1, 100),
+                WidthUnit::Pixels => (101, 10_000),
+            },
             NumField::WindowPadding | NumField::CardPadding => (0, 100),
             NumField::WindowRadius | NumField::CardRadius => (0, 60),
             NumField::GapHorizontal | NumField::GapVertical => (0, 100),
@@ -62,38 +72,40 @@ impl NumField {
         }
     }
 
-    pub fn step(self) -> i32 {
+    pub fn step(self, config: &Config) -> i32 {
         match self {
-            NumField::MaxWidth => 5,
+            NumField::MaxWidth => match width_unit(config.window.max_width) {
+                WidthUnit::Percent => 5,
+                WidthUnit::Pixels => 50,
+            },
             NumField::ThumbnailHeight => 10,
             _ => 1,
         }
     }
 
+    /// The value as the file has it, even when it lies outside `range`.
     pub fn get(self, config: &Config) -> i32 {
         let value = match self {
-            NumField::MaxWidth => config.window.max_width as i32,
-            NumField::WindowPadding => config.window.padding as i32,
-            NumField::WindowRadius => config.window.border_radius.round() as i32,
-            NumField::GapHorizontal => config.window.gap[0] as i32,
-            NumField::GapVertical => config.window.gap[1] as i32,
-            NumField::CardPadding => config.item.padding as i32,
-            NumField::CardRadius => config.item.border_radius.round() as i32,
-            NumField::BorderWidth => config.item.border_width as i32,
-            NumField::IconSize => config.item.icon_size as i32,
-            NumField::ThumbnailHeight => config.item.thumbnail_height as i32,
+            NumField::MaxWidth => i64::from(config.window.max_width),
+            NumField::WindowPadding => i64::from(config.window.padding),
+            NumField::WindowRadius => config.window.border_radius.round() as i64,
+            NumField::GapHorizontal => i64::from(config.window.gap[0]),
+            NumField::GapVertical => i64::from(config.window.gap[1]),
+            NumField::CardPadding => i64::from(config.item.padding),
+            NumField::CardRadius => config.item.border_radius.round() as i64,
+            NumField::BorderWidth => i64::from(config.item.border_width),
+            NumField::IconSize => i64::from(config.item.icon_size),
+            NumField::ThumbnailHeight => i64::from(config.item.thumbnail_height),
         };
-        self.clamp(value)
+        value.clamp(0, i64::from(i32::MAX)) as i32
     }
 
-    pub fn clamp(self, value: i32) -> i32 {
-        let (min, max) = self.range();
-        value.clamp(min, max)
-    }
-
-    /// Stores `value` (clamped to the range) in `config`.
+    /// Stores `value` in `config`, within `range` widened to include the
+    /// value the file has now, so a custom value is stepped from, not snapped.
     pub fn set(self, config: &mut Config, value: i32) {
-        let value = self.clamp(value);
+        let (min, max) = self.range(config);
+        let current = self.get(config);
+        let value = value.clamp(min.min(current), max.max(current)).max(0);
         match self {
             NumField::MaxWidth => config.window.max_width = value as u32,
             NumField::WindowPadding => config.window.padding = value as u32,
@@ -126,6 +138,33 @@ impl NumField {
             NumField::ThumbnailHeight => (&["item", "thumbnail_height"], i64::from(config.item.thumbnail_height).into()),
         }
     }
+}
+
+/// What `max_width` counts in: 1 to 100 is a percentage of the screen,
+/// above 100 is pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WidthUnit {
+    Percent,
+    Pixels,
+}
+
+impl WidthUnit {
+    pub const NAMES: [&str; 2] = ["% of screen", "Pixels"];
+    /// Width chosen when the user switches to the unit.
+    const DEFAULT_PERCENT: u32 = 50;
+    const DEFAULT_PIXELS: u32 = 1600;
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn at(index: usize) -> Option<WidthUnit> {
+        [WidthUnit::Percent, WidthUnit::Pixels].get(index).copied()
+    }
+}
+
+pub fn width_unit(max_width: u32) -> WidthUnit {
+    if max_width <= 100 { WidthUnit::Percent } else { WidthUnit::Pixels }
 }
 
 pub const LAYOUT_NAMES: [&str; 6] = ["Grid", "Icons", "Strip", "List", "Carousel", "Fan"];
@@ -202,6 +241,7 @@ pub fn add(list: &mut Vec<String>, app_id: &str) -> bool {
 pub struct AppChoice {
     pub app_id: String,
     pub name: String,
+    pub icon: Option<PathBuf>,
 }
 
 /// The apps whose name or id contains `query` (ignoring case), minus the
@@ -217,6 +257,194 @@ pub fn matching_apps<'a>(apps: &'a [AppChoice], query: &str, pinned: &[String]) 
         .collect();
     found.sort_by_key(|app| app.name.to_lowercase());
     found
+}
+
+/// A change to the pinned list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PinOp {
+    Up(usize),
+    Down(usize),
+    Remove(usize),
+    Add(String),
+}
+
+impl PinOp {
+    fn apply(&self, list: &mut Vec<String>) -> bool {
+        match self {
+            PinOp::Up(i) => move_up(list, *i),
+            PinOp::Down(i) => move_down(list, *i),
+            PinOp::Remove(i) => remove(list, *i),
+            PinOp::Add(app_id) => add(list, app_id),
+        }
+    }
+}
+
+/// A key to write and its value.
+type Edit = (&'static [&'static str], toml_edit::Value);
+
+/// Size and modification time of the config file, to notice outside edits.
+type Stamp = Option<(SystemTime, u64)>;
+
+/// The config file as the window sees it. Every edit first re-reads the file
+/// and applies the change to what it holds now, so a stale copy is never
+/// written back; while the file cannot be read as a config, edits are refused
+/// and `banner` says why.
+pub struct Store {
+    path: Option<PathBuf>,
+    config: Config,
+    load_error: Option<String>,
+    action_error: Option<String>,
+    stamp: Stamp,
+}
+
+impl Store {
+    pub fn open(path: Option<PathBuf>) -> Self {
+        let mut store = Store {
+            path,
+            config: Config::default(),
+            load_error: None,
+            action_error: None,
+            stamp: None,
+        };
+        store.load();
+        store
+    }
+
+    /// What the controls show: the file's last successful read.
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// The problem to show above the settings, if any. A file that cannot be
+    /// loaded stays reported until a load succeeds.
+    pub fn banner(&self) -> Option<&str> {
+        self.load_error.as_deref().or(self.action_error.as_deref())
+    }
+
+    /// Shows an error from outside the store (a failed action) in the banner.
+    pub fn report(&mut self, error: Option<String>) {
+        self.action_error = error;
+    }
+
+    fn stamp_of(&self) -> Stamp {
+        let meta = fs::metadata(self.path.as_ref()?).ok()?;
+        Some((meta.modified().ok()?, meta.len()))
+    }
+
+    /// Reads the file. On failure the previous config stays on display and
+    /// `load_error` explains. Returns whether the read succeeded.
+    fn load(&mut self) -> bool {
+        let Some(path) = &self.path else {
+            self.load_error = Some("No config directory: set XDG_CONFIG_HOME or HOME.".into());
+            return false;
+        };
+        self.stamp = self.stamp_of();
+        match config_worker::load_config(path) {
+            Ok(config) => {
+                self.config = config;
+                self.load_error = None;
+                true
+            }
+            Err(err) => {
+                self.load_error = Some(format!("Not using {}: {err:#}", path.display()));
+                false
+            }
+        }
+    }
+
+    /// Re-reads the file when it changed since the last read or write.
+    /// Returns whether it did.
+    pub fn refresh_if_changed(&mut self) -> bool {
+        if self.stamp_of() == self.stamp {
+            return false;
+        }
+        self.load();
+        true
+    }
+
+    /// Applies `change` to the file's current config and writes the key it
+    /// names. Refused while the file cannot be loaded.
+    fn apply(&mut self, change: impl FnOnce(&mut Config) -> Option<Edit>) {
+        if !self.load() {
+            return;
+        }
+        let mut fresh = self.config.clone();
+        let Some((keys, value)) = change(&mut fresh) else {
+            return;
+        };
+        let path = self.path.clone().expect("a loaded config has a path");
+        match config_worker::set_config_value(&path, keys, value) {
+            Ok(()) => {
+                self.config = fresh;
+                self.action_error = None;
+                self.stamp = self.stamp_of();
+            }
+            Err(err) => self.action_error = Some(format!("{err:#}")),
+        }
+    }
+
+    pub fn set_number(&mut self, field: NumField, value: i32) {
+        self.apply(|config| {
+            field.set(config, value);
+            Some(field.edit(config))
+        });
+    }
+
+    /// Switches Max width between percent and pixels.
+    pub fn set_width_unit(&mut self, unit: WidthUnit) {
+        self.apply(|config| {
+            if width_unit(config.window.max_width) == unit {
+                return None;
+            }
+            config.window.max_width = match unit {
+                WidthUnit::Percent => WidthUnit::DEFAULT_PERCENT,
+                WidthUnit::Pixels => WidthUnit::DEFAULT_PIXELS,
+            };
+            Some(NumField::MaxWidth.edit(config))
+        });
+    }
+
+    pub fn pins(&mut self, op: PinOp) {
+        self.apply(|config| {
+            if !op.apply(&mut config.pinned) {
+                return None;
+            }
+            let pinned: toml_edit::Array = config.pinned.iter().map(String::as_str).collect();
+            Some((&["pinned"], pinned.into()))
+        });
+    }
+
+    pub fn set_style(&mut self, style: Style) {
+        self.apply(|config| {
+            config.style = style;
+            Some((&["style"], config_worker::style_name(style).into()))
+        });
+    }
+
+    pub fn set_blur(&mut self, on: bool) {
+        self.apply(|config| {
+            config.window.blur = on;
+            Some((&["window", "blur"], on.into()))
+        });
+    }
+
+    pub fn set_backend(&mut self, backend: RenderBackend) {
+        self.apply(|config| {
+            config.render_backend = backend;
+            Some((&["render_backend"], backend_name(backend).into()))
+        });
+    }
+
+    /// Removes every key Faro owns. This works on a file that parses as TOML
+    /// but holds a bad value, which is how such a file gets fixed.
+    pub fn reset(&mut self) {
+        let Some(path) = self.path.clone() else {
+            self.load();
+            return;
+        };
+        self.action_error = config_worker::reset_config(&path).err().map(|err| format!("{err:#}"));
+        self.load();
+    }
 }
 
 #[cfg(test)]
@@ -267,7 +495,7 @@ mod tests {
     fn apps() -> Vec<AppChoice> {
         [("org.mozilla.firefox", "Firefox"), ("kitty", "kitty"), ("org.gnome.Nautilus", "Files"), ("zed", "Zed")]
             .into_iter()
-            .map(|(app_id, name)| AppChoice { app_id: app_id.into(), name: name.into() })
+            .map(|(app_id, name)| AppChoice { app_id: app_id.into(), name: name.into(), icon: None })
             .collect()
     }
 
@@ -302,14 +530,27 @@ mod tests {
         assert_eq!(config.item.icon_size, 8);
         NumField::MaxWidth.set(&mut config, 0);
         assert_eq!(config.window.max_width, 1);
-        NumField::MaxWidth.set(&mut config, 1920);
-        assert_eq!(config.window.max_width, 1920);
+        NumField::MaxWidth.set(&mut config, 400);
+        assert_eq!(config.window.max_width, 100, "percent stops at 100");
+    }
+
+    #[test]
+    fn a_value_outside_the_range_is_shown_as_is_and_stepped_from() {
+        let mut config = Config::default();
+        config.item.thumbnail_height = 800;
+        assert_eq!(NumField::ThumbnailHeight.get(&config), 800);
+
+        NumField::ThumbnailHeight.set(&mut config, 790);
+        assert_eq!(config.item.thumbnail_height, 790, "stepping down keeps counting from 800");
+        config.item.thumbnail_height = 800;
+        NumField::ThumbnailHeight.set(&mut config, 900);
+        assert_eq!(config.item.thumbnail_height, 800, "the ceiling is lifted to the file's value, not beyond");
     }
 
     #[test]
     fn each_field_reads_and_writes_its_own_setting() {
         let mut config = Config::default();
-        let value = |n: usize, field: NumField| field.range().0 + 3 + n as i32;
+        let value = |n: usize, field: NumField| field.range(&Config::default()).0 + 3 + n as i32;
         for (n, field) in NumField::APPEARANCE.iter().enumerate() {
             field.set(&mut config, value(n, *field));
         }
@@ -332,22 +573,15 @@ mod tests {
     }
 
     #[test]
-    fn an_edit_round_trips_through_the_config_file() {
-        let dir = std::env::temp_dir().join(format!("faro-model-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("faro.toml");
+    fn max_width_ranges_follow_its_unit() {
         let mut config = Config::default();
-        for field in [NumField::CardRadius, NumField::GapHorizontal, NumField::MaxWidth] {
-            field.set(&mut config, 33);
-            let (keys, value) = field.edit(&config);
-            faro::config_worker::set_config_value(&path, keys, value).unwrap();
-        }
-
-        let loaded = faro::config_worker::load_config(&path).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(loaded.item.border_radius, 33.0);
-        assert_eq!(loaded.window.gap, [33, 14]);
-        assert_eq!(loaded.window.max_width, 33);
+        assert_eq!(width_unit(100), WidthUnit::Percent);
+        assert_eq!(width_unit(101), WidthUnit::Pixels);
+        assert_eq!(NumField::MaxWidth.range(&config), (1, 100));
+        config.window.max_width = 1920;
+        assert_eq!(NumField::MaxWidth.range(&config), (101, 10_000));
+        NumField::MaxWidth.set(&mut config, 50);
+        assert_eq!(config.window.max_width, 101, "pixels never fall back into percent by stepping");
     }
 
     #[test]
@@ -363,5 +597,165 @@ mod tests {
         assert_eq!(backend_index(RenderBackend::Software), 3);
         assert_eq!(backend_name(RenderBackend::Vulkan), "Vulkan");
         assert_eq!(backend_at(4), None);
+    }
+
+    struct TempFile(PathBuf);
+
+    impl TempFile {
+        fn new(name: &str, content: Option<&str>) -> Self {
+            let dir = std::env::temp_dir().join(format!("faro-store-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("faro.toml");
+            if let Some(content) = content {
+                fs::write(&path, content).unwrap();
+            }
+            TempFile(path)
+        }
+
+        fn text(&self) -> String {
+            fs::read_to_string(&self.0).unwrap()
+        }
+
+        fn store(&self) -> Store {
+            Store::open(Some(self.0.clone()))
+        }
+    }
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(self.0.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn every_number_field_lands_in_its_own_key_and_reads_back() {
+        let expected = [
+            (NumField::MaxWidth, 63, "window.max_width"),
+            (NumField::WindowPadding, 31, "window.padding"),
+            (NumField::WindowRadius, 17, "window.border_radius"),
+            (NumField::GapHorizontal, 41, "window.gap"),
+            (NumField::GapVertical, 42, "window.gap"),
+            (NumField::CardPadding, 11, "item.padding"),
+            (NumField::CardRadius, 19, "item.border_radius"),
+            (NumField::BorderWidth, 5, "item.border_width"),
+            (NumField::IconSize, 37, "item.icon_size"),
+            (NumField::ThumbnailHeight, 210, "item.thumbnail_height"),
+        ];
+        let file = TempFile::new("numbers", None);
+        let mut store = file.store();
+        for (field, value, _) in expected {
+            store.set_number(field, value);
+        }
+
+        let reread = file.store();
+        for (field, value, key) in expected {
+            assert_eq!(field.get(reread.config()), value, "{field:?} read back");
+            let table: toml::Table = file.text().parse().unwrap();
+            let (section, name) = key.split_once('.').unwrap();
+            assert!(table[section].as_table().unwrap().contains_key(name), "{field:?} wrote {key}");
+        }
+        let table: toml::Table = file.text().parse().unwrap();
+        assert_eq!(table["window"]["gap"].as_array().unwrap().len(), 2);
+        assert_eq!(table["window"].as_table().unwrap().len(), 4);
+        assert_eq!(table["item"].as_table().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn an_unreadable_config_refuses_edits_and_keeps_the_banner_until_it_loads() {
+        let original = "style = \"Grid\"\npinned = [\"firefox\", \"kitty\"]\n\n[window]\ngap = [10, 40]\n";
+        let file = TempFile::new("refuse", Some(original));
+        let mut store = file.store();
+        assert!(store.banner().is_some());
+
+        store.pins(PinOp::Add("zed".into()));
+        store.set_number(NumField::GapHorizontal, 20);
+        store.set_blur(false);
+        store.set_style(Style::Fan);
+        store.set_backend(RenderBackend::Gl);
+
+        assert_eq!(file.text(), original, "nothing is written while the file cannot be loaded");
+        assert!(store.banner().is_some());
+
+        fs::write(&file.0, "style = \"grid\"\npinned = [\"firefox\"]\n").unwrap();
+        assert!(store.refresh_if_changed());
+        assert_eq!(store.banner(), None);
+        assert_eq!(store.config().pinned, ["firefox"]);
+    }
+
+    #[test]
+    fn edits_apply_to_the_file_as_it_is_now_not_to_a_stale_copy() {
+        let file = TempFile::new("stale", Some("pinned = [\"a\", \"b\"]\n[window]\ngap = [10, 20]\n"));
+        let mut store = file.store();
+        // Another window or an editor changes the file; this store has not looked yet.
+        fs::write(&file.0, "pinned = [\"a\", \"b\", \"c\"]\n[window]\ngap = [10, 40]\n").unwrap();
+
+        store.pins(PinOp::Up(1));
+        store.set_number(NumField::GapHorizontal, 15);
+
+        let reread = file.store();
+        assert_eq!(reread.config().pinned, ["b", "a", "c"], "the pin added elsewhere survives");
+        assert_eq!(reread.config().window.gap, [15, 40], "the other gap value survives");
+    }
+
+    #[test]
+    fn outside_edits_are_noticed_once_and_own_writes_are_not_edits() {
+        let file = TempFile::new("changes", Some("style = \"grid\"\n"));
+        let mut store = file.store();
+        assert!(!store.refresh_if_changed());
+
+        store.set_style(Style::Strip);
+        assert!(!store.refresh_if_changed(), "our own write is not a change");
+
+        fs::write(&file.0, "style = \"list\"\n# edited elsewhere\n").unwrap();
+        assert!(store.refresh_if_changed());
+        assert_eq!(store.config().style, Style::List);
+        assert!(!store.refresh_if_changed());
+    }
+
+    #[test]
+    fn reset_repairs_a_file_with_a_bad_value_and_clears_the_banner() {
+        let file = TempFile::new("repair", Some("# mine\nextra = 1\nstyle = \"Grid\"\n"));
+        let mut store = file.store();
+        assert!(store.banner().is_some());
+
+        store.reset();
+
+        assert_eq!(store.banner(), None);
+        assert!(file.text().contains("extra = 1"));
+        assert_eq!(store.config(), &Config::default());
+    }
+
+    #[test]
+    fn changing_the_width_unit_writes_the_matching_encoding() {
+        let file = TempFile::new("unit", Some("[window]\nmax_width = 70\n"));
+        let mut store = file.store();
+
+        store.set_width_unit(WidthUnit::Pixels);
+        assert!(file.store().config().window.max_width > 100);
+        store.set_width_unit(WidthUnit::Percent);
+        let percent = file.store().config().window.max_width;
+        assert!((1..=100).contains(&percent), "{percent}");
+        store.set_number(NumField::MaxWidth, 70);
+        store.set_width_unit(WidthUnit::Percent);
+        assert_eq!(file.store().config().window.max_width, 70, "choosing the current unit keeps the value");
+    }
+
+    #[test]
+    fn a_missing_file_is_created_on_the_first_edit() {
+        let file = TempFile::new("missing", None);
+        let mut store = file.store();
+        assert_eq!(store.banner(), None);
+
+        store.set_blur(false);
+
+        assert!(!file.store().config().window.blur);
+    }
+
+    #[test]
+    fn layout_is_written_as_the_lowercase_style_name() {
+        let file = TempFile::new("layout", None);
+        file.store().set_style(Style::Carousel);
+        assert_eq!(file.text().trim(), "style = \"carousel\"");
     }
 }

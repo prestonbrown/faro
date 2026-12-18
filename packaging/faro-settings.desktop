@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Faro Settings
+Comment=Settings for the Faro window switcher
+Exec=faro-settings
+Icon=preferences-system-windows
+Terminal=false
+NoDisplay=true

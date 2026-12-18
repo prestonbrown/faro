@@ -3,7 +3,9 @@
 
 mod model;
 
-use std::path::PathBuf;
+use std::{path::{Path, PathBuf}, time::Duration};
+
+use anyhow::Context;
 
 use cosmic::{
     Element,
@@ -12,21 +14,33 @@ use cosmic::{
     widget::{self, settings},
 };
 use faro::{
-    config_worker::{self, Config},
+    config_worker,
     icon_helper::IconHelper,
     launch, setup,
 };
 use cosmic::ApplicationExt as _;
-use model::{AppChoice, NumField};
+use model::{AppChoice, NumField, PinOp, Store, WidthUnit};
 
 const APP_ID: &str = "io.github.prestonbrown.FaroSettings";
 const ICON_SIZE: u16 = 28;
+/// How often the file is checked for edits made elsewhere.
+const FILE_POLL: Duration = Duration::from_secs(1);
 
 fn main() -> cosmic::iced::Result {
     let settings = Settings::default()
         .size(Size::new(640.0, 760.0))
         .size_limits(cosmic::iced::Limits::NONE.min_width(420.0).min_height(360.0));
-    cosmic::app::run::<App>(settings, ())
+    cosmic::app::run_single_instance::<App>(settings, Flags)
+}
+
+/// Launch arguments: none. A second `faro settings` hands them to the running
+/// window, which comes to the front.
+#[derive(Clone)]
+struct Flags;
+
+impl cosmic::app::CosmicFlags for Flags {
+    type SubCommand = String;
+    type Args = Vec<String>;
 }
 
 #[derive(Debug, Clone)]
@@ -34,10 +48,9 @@ enum Message {
     Layout(usize),
     Blur(bool),
     Number(NumField, i32),
+    WidthUnit(usize),
     Backend(usize),
-    PinUp(usize),
-    PinDown(usize),
-    PinRemove(usize),
+    Pin(PinOp),
     OpenPicker,
     ClosePicker,
     PickerQuery(String),
@@ -45,50 +58,85 @@ enum Message {
     AltTab(bool),
     Reset,
     ShowSwitcher,
+    /// `faro show` finished; the text is why it failed.
+    ShowSwitcherDone(Option<String>),
+    /// Time to look for edits made to the file elsewhere.
+    CheckFile,
+}
+
+/// A pinned app as listed: its display name and icon, looked up when the
+/// list changes rather than on every redraw.
+struct PinRow {
+    name: String,
+    icon: Option<PathBuf>,
 }
 
 struct App {
     core: Core,
-    path: Option<PathBuf>,
-    config: Config,
+    store: Store,
+    /// Installed apps the "Add app" page offers.
     apps: Vec<AppChoice>,
+    pinned_rows: Vec<PinRow>,
     /// The "Add app" search text while the picker is open.
     picker: Option<String>,
     bound: bool,
-    /// What went wrong with the last write or action.
-    error: Option<String>,
+    /// Under the Alt+Tab toggle: why turning it on did not take effect.
+    alt_tab_note: Option<String>,
 }
 
 impl App {
-    /// Writes one key; a failure is shown at the top of the window.
-    fn write(&mut self, keys: &[&str], value: toml_edit::Value) {
-        let Some(path) = &self.path else {
-            self.error = Some("No config directory: set XDG_CONFIG_HOME or HOME.".into());
-            return;
-        };
-        self.error = config_worker::set_config_value(path, keys, value)
-            .err()
-            .map(|err| format!("{err:#}"));
+    fn rebuild_pinned_rows(&mut self) {
+        self.pinned_rows = self
+            .store
+            .config()
+            .pinned
+            .iter()
+            .map(|app_id| PinRow {
+                name: IconHelper::desktop_entry_for_app_id(app_id)
+                    .and_then(|entry| entry.name().map(str::to_owned))
+                    .unwrap_or_else(|| app_id.clone()),
+                icon: IconHelper::icon_path_for_app_id(app_id),
+            })
+            .collect();
     }
 
-    fn write_pinned(&mut self) {
-        let pinned: toml_edit::Array = self.config.pinned.iter().map(String::as_str).collect();
-        self.write(&["pinned"], pinned.into());
-    }
-
-    fn reload(&mut self) {
-        if let Some(path) = &self.path {
-            match config_worker::load_config(path) {
-                Ok(config) => self.config = config,
-                Err(err) => self.error = Some(format!("{err:#}")),
-            }
+    /// Runs an edit, then refreshes what is derived from the pinned list.
+    fn edit(&mut self, change: impl FnOnce(&mut Store)) {
+        let before = self.store.config().pinned.clone();
+        change(&mut self.store);
+        if self.store.config().pinned != before {
+            self.rebuild_pinned_rows();
         }
+    }
+
+    fn set_alt_tab(&mut self, on: bool) {
+        self.alt_tab_note = None;
+        let result = if on {
+            launch::find_program(
+                "faro",
+                std::env::current_exe().ok().as_deref(),
+                std::env::var_os("PATH").as_deref(),
+                Path::is_file,
+            )
+            .context("faro is not installed (looked next to faro-settings and on PATH)")
+            .and_then(|exe| setup::install_with(&exe))
+            .map(|report| {
+                if report.alt_tab_taken_by_other {
+                    self.alt_tab_note =
+                        Some("Alt+Tab is bound to another program. Faro left it alone.".into());
+                }
+            })
+        } else {
+            setup::uninstall()
+        };
+        self.store.report(result.err().map(|err| format!("{err:#}")));
+        self.bound = setup::is_bound_for_user();
     }
 }
 
 impl cosmic::Application for App {
     type Executor = cosmic::executor::Default;
-    type Flags = ();
+    type Flags = Flags;
     type Message = Message;
     const APP_ID: &'static str = APP_ID;
 
@@ -100,25 +148,26 @@ impl cosmic::Application for App {
         &mut self.core
     }
 
-    fn init(mut core: Core, _flags: ()) -> (Self, Task<Message>) {
+    fn init(mut core: Core, _flags: Flags) -> (Self, Task<Message>) {
         core.set_header_title("Faro Settings".into());
-        let path = config_worker::config_file_path();
         let mut app = App {
             core,
-            path,
-            config: Config::default(),
+            store: Store::open(config_worker::config_file_path()),
             apps: IconHelper::installed_entries()
                 .iter()
+                .filter(|entry| entry.is_listed())
                 .map(|entry| AppChoice {
                     app_id: entry.app_id().to_owned(),
                     name: entry.name().unwrap_or(entry.app_id()).to_owned(),
+                    icon: IconHelper::icon_path_for_app_id(entry.app_id()),
                 })
                 .collect(),
+            pinned_rows: Vec::new(),
             picker: None,
             bound: setup::is_bound_for_user(),
-            error: None,
+            alt_tab_note: None,
         };
-        app.reload();
+        app.rebuild_pinned_rows();
         let title = app.set_window_title("Faro Settings".into(), app.core.main_window_id().unwrap());
         (app, title)
     }
@@ -131,71 +180,58 @@ impl cosmic::Application for App {
         ]
     }
 
+    fn subscription(&self) -> cosmic::iced::Subscription<Message> {
+        cosmic::iced::time::every(FILE_POLL).map(|_| Message::CheckFile)
+    }
+
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Layout(index) => {
-                if let (Some(style), Some(path)) = (model::layout_at(index), self.path.clone()) {
-                    self.error = config_worker::save_style(&path, style)
-                        .err()
-                        .map(|err| format!("{err:#}"));
-                    self.config.style = style;
+                if let Some(style) = model::layout_at(index) {
+                    self.edit(|store| store.set_style(style));
                 }
             }
-            Message::Blur(on) => {
-                self.config.window.blur = on;
-                self.write(&["window", "blur"], on.into());
-            }
-            Message::Number(field, value) => {
-                field.set(&mut self.config, value);
-                let (keys, value) = field.edit(&self.config);
-                self.write(keys, value);
+            Message::Blur(on) => self.edit(|store| store.set_blur(on)),
+            Message::Number(field, value) => self.edit(|store| store.set_number(field, value)),
+            Message::WidthUnit(index) => {
+                if let Some(unit) = WidthUnit::at(index) {
+                    self.edit(|store| store.set_width_unit(unit));
+                }
             }
             Message::Backend(index) => {
                 if let Some(backend) = model::backend_at(index) {
-                    self.config.render_backend = backend;
-                    self.write(&["render_backend"], model::backend_name(backend).into());
+                    self.edit(|store| store.set_backend(backend));
                 }
             }
-            Message::PinUp(i) => {
-                if model::move_up(&mut self.config.pinned, i) {
-                    self.write_pinned();
-                }
-            }
-            Message::PinDown(i) => {
-                if model::move_down(&mut self.config.pinned, i) {
-                    self.write_pinned();
-                }
-            }
-            Message::PinRemove(i) => {
-                if model::remove(&mut self.config.pinned, i) {
-                    self.write_pinned();
-                }
-            }
+            Message::Pin(op) => self.edit(|store| store.pins(op)),
             Message::OpenPicker => self.picker = Some(String::new()),
             Message::ClosePicker => self.picker = None,
             Message::PickerQuery(query) => self.picker = Some(query),
             Message::PickApp(app_id) => {
-                if model::add(&mut self.config.pinned, &app_id) {
-                    self.write_pinned();
-                }
+                self.edit(|store| store.pins(PinOp::Add(app_id)));
                 self.picker = None;
             }
-            Message::AltTab(on) => {
-                let result = if on { setup::install() } else { setup::uninstall() };
-                self.error = result.err().map(|err| format!("{err:#}"));
-                self.bound = setup::is_bound_for_user();
-            }
-            Message::Reset => {
-                if let Some(path) = &self.path {
-                    self.error = config_worker::reset_config(path).err().map(|err| format!("{err:#}"));
-                }
-                self.config = Config::default();
-                self.reload();
-            }
+            Message::AltTab(on) => self.set_alt_tab(on),
+            Message::Reset => self.edit(Store::reset),
             Message::ShowSwitcher => {
-                self.error = launch::spawn_program("faro", &["show", "--stay-open"])
-                    .err()
-                    .map(|err| format!("{err:#}"));
+                return cosmic::task::future(async {
+                    let result = tokio::task::spawn_blocking(|| {
+                        launch::run_program("faro", &["show", "--stay-open"])
+                    })
+                    .await;
+                    Message::ShowSwitcherDone(match result {
+                        Ok(Ok(())) => None,
+                        Ok(Err(err)) => Some(format!("{err:#}")),
+                        Err(err) => Some(err.to_string()),
+                    })
+                });
+            }
+            Message::ShowSwitcherDone(error) => self.store.report(error),
+            Message::CheckFile => {
+                let before = self.store.config().pinned.clone();
+                if self.store.refresh_if_changed() && self.store.config().pinned != before {
+                    self.rebuild_pinned_rows();
+                }
             }
         }
         Task::none()
@@ -217,8 +253,8 @@ impl App {
     fn settings_view(&self) -> Element<'_, Message> {
         let space = cosmic::theme::spacing();
         let mut page = vec![];
-        if let Some(error) = &self.error {
-            page.push(widget::warning(error.clone()).into());
+        if let Some(error) = self.store.banner() {
+            page.push(widget::warning(error.to_owned()).into());
         }
         page.push(self.switcher_section());
         page.push(self.pinned_section());
@@ -229,23 +265,33 @@ impl App {
     }
 
     fn number<'a>(&self, field: NumField) -> Element<'a, Message> {
-        let (min, max) = field.range();
+        let config = self.store.config();
+        let value = field.get(config);
+        // The spin button needs its value inside its bounds; a value the file
+        // holds outside the usual range widens them instead of being clamped.
+        let (min, max) = field.range(config);
         widget::spin_button(
-            field.get(&self.config).to_string(),
-            field.get(&self.config),
-            field.step(),
-            min,
-            max,
+            value.to_string(),
+            value,
+            field.step(config),
+            min.min(value),
+            max.max(value),
             move |value| Message::Number(field, value),
         )
         .into()
     }
 
     fn switcher_section(&self) -> Element<'_, Message> {
+        let config = self.store.config();
         let layout = widget::dropdown(
             model::LAYOUT_NAMES.as_slice(),
-            Some(model::layout_index(self.config.style)),
+            Some(model::layout_index(config.style)),
             Message::Layout,
+        );
+        let unit = widget::dropdown(
+            WidthUnit::NAMES.as_slice(),
+            Some(model::width_unit(config.window.max_width).index()),
+            Message::WidthUnit,
         );
         settings::section()
             .title("Switcher")
@@ -254,78 +300,64 @@ impl App {
                 settings::item_row(vec![
                     widget::column::with_children(vec![
                         widget::text::body("Max width").into(),
-                        widget::text::caption("1\u{2013}100 is a percentage of the screen; above 100 is pixels")
+                        widget::text::caption("Share of the screen, or a fixed width in pixels")
                             .into(),
                     ])
                     .width(Length::Fill)
                     .into(),
+                    unit.into(),
                     self.number(NumField::MaxWidth),
                 ])
+                .spacing(12)
                 .align_y(Alignment::Center),
             )
             .add(settings::item(
                 "Blur behind switcher",
-                widget::toggler(self.config.window.blur).on_toggle(Message::Blur),
+                widget::toggler(config.window.blur).on_toggle(Message::Blur),
             ))
             .into()
     }
 
     fn pinned_section(&self) -> Element<'_, Message> {
-        let last = self.config.pinned.len().saturating_sub(1);
+        let last = self.pinned_rows.len().saturating_sub(1);
         let mut section = settings::section().title("Pinned apps");
-        for (i, app_id) in self.config.pinned.iter().enumerate() {
-            let (name, icon) = self.describe(app_id);
-            let mut row = widget::row::with_capacity(6).spacing(8).align_y(Alignment::Center);
-            row = match icon {
-                Some(path) => row.push(
-                    widget::icon(widget::icon::from_path(path))
-                        .size(ICON_SIZE),
-                ),
-                None => row.push(widget::Space::new().width(ICON_SIZE).height(ICON_SIZE)),
-            };
-            row = row.push(widget::text::body(name).width(Length::Fill));
-            row = row.push(
-                widget::button::icon(widget::icon::from_name("go-up-symbolic"))
-                    .on_press_maybe((i > 0).then_some(Message::PinUp(i))),
+        for (i, pin) in self.pinned_rows.iter().enumerate() {
+            section = section.add(
+                widget::row::with_capacity(6)
+                    .spacing(8)
+                    .align_y(Alignment::Center)
+                    .push(app_icon(pin.icon.as_deref()))
+                    .push(widget::text::body(pin.name.as_str()).width(Length::Fill))
+                    .push(
+                        widget::button::icon(widget::icon::from_name("go-up-symbolic"))
+                            .on_press_maybe((i > 0).then_some(Message::Pin(PinOp::Up(i)))),
+                    )
+                    .push(
+                        widget::button::icon(widget::icon::from_name("go-down-symbolic"))
+                            .on_press_maybe((i < last).then_some(Message::Pin(PinOp::Down(i)))),
+                    )
+                    .push(
+                        widget::button::icon(widget::icon::from_name("edit-delete-symbolic"))
+                            .on_press(Message::Pin(PinOp::Remove(i))),
+                    ),
             );
-            row = row.push(
-                widget::button::icon(widget::icon::from_name("go-down-symbolic"))
-                    .on_press_maybe((i < last).then_some(Message::PinDown(i))),
-            );
-            row = row.push(
-                widget::button::icon(widget::icon::from_name("edit-delete-symbolic"))
-                    .on_press(Message::PinRemove(i)),
-            );
-            section = section.add(row);
         }
-        if self.config.pinned.is_empty() {
+        if self.pinned_rows.is_empty() {
             section = section.add(widget::text::caption("No pinned apps."));
         }
         section
-            .add(
-                widget::button::standard("Add app").on_press(Message::OpenPicker),
-            )
+            .add(widget::button::standard("Add app").on_press(Message::OpenPicker))
             .into()
-    }
-
-    /// Display name and icon file for a pinned app id; the id itself when
-    /// no desktop entry matches.
-    fn describe(&self, app_id: &str) -> (String, Option<PathBuf>) {
-        let name = IconHelper::desktop_entry_for_app_id(app_id)
-            .and_then(|entry| entry.name().map(str::to_owned))
-            .unwrap_or_else(|| app_id.to_owned());
-        (name, IconHelper::icon_path_for_app_id(app_id))
     }
 
     fn picker_view(&self, query: &str) -> Element<'_, Message> {
         let mut list = widget::column::with_capacity(32).spacing(4);
-        for app in model::matching_apps(&self.apps, query, &self.config.pinned) {
-            let mut row = widget::row::with_capacity(2).spacing(8).align_y(Alignment::Center);
-            row = match IconHelper::icon_path_for_app_id(&app.app_id) {
-                Some(path) => row.push(widget::icon(widget::icon::from_path(path)).size(ICON_SIZE)),
-                None => row.push(widget::Space::new().width(ICON_SIZE).height(ICON_SIZE)),
-            };
-            row = row.push(widget::text::body(app.name.clone()));
+        for app in model::matching_apps(&self.apps, query, &self.store.config().pinned) {
+            let row = widget::row::with_capacity(2)
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .push(app_icon(app.icon.as_deref()))
+                .push(widget::text::body(app.name.as_str()));
             list = list.push(
                 widget::button::custom(row)
                     .class(cosmic::theme::Button::MenuItem)
@@ -359,19 +391,26 @@ impl App {
     }
 
     fn alt_tab_section(&self) -> Element<'_, Message> {
-        settings::section()
-            .title("Alt+Tab")
-            .add(settings::item(
-                "Use Faro for Alt+Tab",
-                widget::toggler(self.bound).on_toggle(Message::AltTab),
-            ))
-            .into()
+        let mut section = settings::section().title("Alt+Tab").add(settings::item_row(vec![
+            widget::column::with_children(vec![
+                widget::text::body("Use Faro for Alt+Tab").into(),
+                widget::text::caption("Also starts Faro at login").into(),
+            ])
+            .width(Length::Fill)
+            .into(),
+            widget::toggler(self.bound).on_toggle(Message::AltTab).into(),
+        ])
+        .align_y(Alignment::Center));
+        if let Some(note) = &self.alt_tab_note {
+            section = section.add(widget::text::caption(note.as_str()));
+        }
+        section.into()
     }
 
     fn advanced_section(&self) -> Element<'_, Message> {
         let backend = widget::dropdown(
             model::BACKEND_NAMES.as_slice(),
-            Some(model::backend_index(self.config.render_backend)),
+            Some(model::backend_index(self.store.config().render_backend)),
             Message::Backend,
         );
         settings::section()
@@ -382,5 +421,15 @@ impl App {
                 widget::button::destructive("Reset").on_press(Message::Reset),
             ))
             .into()
+    }
+}
+
+/// An app's icon, or blank space of the same size when it has none.
+fn app_icon<'a>(path: Option<&Path>) -> Element<'a, Message> {
+    match path {
+        Some(path) => widget::icon(widget::icon::from_path(path.to_path_buf()))
+            .size(ICON_SIZE)
+            .into(),
+        None => widget::Space::new().width(ICON_SIZE).height(ICON_SIZE).into(),
     }
 }

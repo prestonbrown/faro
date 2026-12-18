@@ -14,6 +14,10 @@ const DEFAULT_ASPECT: f32 = 1.6;
 const ANIMATION_RATE: f32 = 14.0;
 /// Opening fade-in duration, seconds.
 const OPEN_DURATION: f32 = 0.16;
+/// Carousel selection spring: natural frequency (rad/s) and damping ratio.
+/// A one-card move overshoots about 5% and comes to rest in about 0.5 s.
+const SPRING_FREQUENCY: f32 = 15.0;
+const SPRING_DAMPING: f32 = 0.68;
 
 #[derive(Default)]
 pub struct Item {
@@ -507,6 +511,8 @@ pub struct GuiState {
     style_override: Option<Style>,
     list_scroll: usize,
     selection_position: f32,
+    /// Carousel only: the selection's speed, in entries per second.
+    selection_velocity: f32,
     open_progress: f32,
     last_tick: Option<Instant>,
     layout_params: LayoutParams,
@@ -519,6 +525,23 @@ pub fn approach(current: f32, target: f32, dt: f32) -> f32 {
     let share = 1.0 - (-dt.max(0.0) * ANIMATION_RATE).exp();
     let next = current + (target - current) * share;
     if (target - next).abs() < 0.002 { target } else { next }
+}
+
+/// Advances a damped spring pulling `position` toward `target` by `dt`
+/// seconds. Returns the new position and velocity; both snap to rest once
+/// the motion is too small to see.
+pub fn spring(position: f32, velocity: f32, target: f32, dt: f32) -> (f32, f32) {
+    const SUBSTEP: f32 = 1.0 / 240.0;
+    let (mut x, mut v) = (position, velocity);
+    let mut left = dt.max(0.0);
+    while left > 0.0 {
+        let h = left.min(SUBSTEP);
+        let accel = -SPRING_FREQUENCY * SPRING_FREQUENCY * (x - target) - 2.0 * SPRING_DAMPING * SPRING_FREQUENCY * v;
+        v += accel * h;
+        x += v * h;
+        left -= h;
+    }
+    if (target - x).abs() < 0.002 && v.abs() < 0.05 { (target, 0.0) } else { (x, v) }
 }
 
 impl GuiState {
@@ -553,6 +576,7 @@ impl GuiState {
         if let Some(index) = entry.and_then(|e| self.entries.iter().position(|&x| x == e)) {
             self.selected_item = index;
             self.selection_position = index as f32;
+            self.selection_velocity = 0.0;
         }
     }
 
@@ -647,6 +671,7 @@ impl GuiState {
         {
             self.selected_item = index;
             self.selection_position = index as f32;
+            self.selection_velocity = 0.0;
         }
     }
 
@@ -778,6 +803,7 @@ impl GuiState {
             .copied()
             .unwrap_or(0);
         self.selection_position = self.selected_item as f32;
+        self.selection_velocity = 0.0;
         self.list_scroll = 0;
         self.hovered_item = None;
         self.open_progress = 0.0;
@@ -846,6 +872,7 @@ impl GuiState {
         let far = (index as f32 - self.selection_position).abs() > 2.5;
         if far && !matches!(self.style(), Style::Carousel | Style::Fan) {
             self.selection_position = index as f32;
+            self.selection_velocity = 0.0;
         }
         self.needs_repaint = true;
     }
@@ -951,7 +978,13 @@ impl GuiState {
         self.last_tick = Some(now);
 
         self.open_progress = (self.open_progress + dt / OPEN_DURATION).min(1.0);
-        self.selection_position = approach(self.selection_position, self.selected_item as f32, dt);
+        let target = self.selected_item as f32;
+        if self.style() == Style::Carousel {
+            (self.selection_position, self.selection_velocity) = spring(self.selection_position, self.selection_velocity, target, dt);
+        } else {
+            self.selection_position = approach(self.selection_position, target, dt);
+            self.selection_velocity = 0.0;
+        }
 
         let animating = self.is_animating();
         if animating {
@@ -961,7 +994,7 @@ impl GuiState {
     }
 
     pub fn is_animating(&self) -> bool {
-        self.open_progress < 1.0 || self.selection_position != self.selected_item as f32
+        self.open_progress < 1.0 || self.selection_position != self.selected_item as f32 || self.selection_velocity != 0.0
     }
 
     pub fn set_hovered_item(&mut self, index: Option<usize>) {
@@ -1834,6 +1867,42 @@ mod tests {
         let max_step = steps.iter().cloned().fold(0.0, f32::max);
         assert!(max_step < 0.25, "max step {max_step}");
         assert!(frames as f32 * frame < 0.5, "took {} s", frames as f32 * frame);
+    }
+
+    /// Steps a one-card carousel move at 60 fps and measures it: no frame
+    /// step over a fifth of the distance, one visible overshoot of 2-8% that
+    /// does not ring back past 1%, 95% of the way by 0.3 s, at rest by 0.8 s.
+    #[test]
+    fn carousel_spring_overshoots_once_and_settles() {
+        let frame = 1.0 / 60.0;
+        let (mut x, mut v) = (0.0f32, 0.0f32);
+        let mut path = vec![x];
+        while !(x == 1.0 && v == 0.0) {
+            (x, v) = spring(x, v, 1.0, frame);
+            path.push(x);
+            assert!(path.len() < 600, "never settled");
+        }
+        let settled_at = (path.len() - 1) as f32 * frame;
+        let max_step = path.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        let peak = path.iter().cloned().fold(0.0, f32::max) - 1.0;
+        let peak_at = path.iter().position(|&p| p - 1.0 == peak).unwrap();
+        let ring = path[peak_at..].iter().map(|&p| 1.0 - p).fold(0.0, f32::max);
+        let near = path.iter().position(|&p| p >= 0.95).unwrap() as f32 * frame;
+        assert!(max_step < 0.2, "max step {max_step}");
+        assert!((0.02..0.08).contains(&peak), "overshoot {peak}");
+        assert!(ring < 0.01, "rang back {ring}");
+        assert!(near <= 0.3, "95% at {near} s");
+        assert!(settled_at < 0.8, "settled at {settled_at} s");
+    }
+
+    /// A new target mid-move keeps the card's speed instead of restarting.
+    #[test]
+    fn carousel_spring_carries_speed_into_a_new_target() {
+        let (x, v) = spring(0.0, 0.0, 1.0, 0.05);
+        assert!(v > 0.0);
+        let (x2, _) = spring(x, v, 2.0, 1.0 / 60.0);
+        let (x2_from_rest, _) = spring(x, 0.0, 2.0, 1.0 / 60.0);
+        assert!(x2 > x2_from_rest);
     }
 
     #[test]

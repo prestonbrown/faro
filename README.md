@@ -14,7 +14,7 @@ Pick a layout with the buttons in the top right corner of the switcher. Faro rem
 | `icons` | App icons with two-line titles |
 | `strip` | A single row of icons, with the selected window's title below |
 | `list` | One row per window: icon, title, time since last use |
-| `carousel` | Thumbnails in a 3D row, with the selected window facing front |
+| `carousel` | Thumbnails in a 3D row, with the selected window facing front. Switching swings the row past the new window and lets it settle. |
 | `fan` | Thumbnails fanned out like playing cards. The selected app's other windows are outlined, and the caption shows when the window was last used. |
 
 **grid**
@@ -37,6 +37,10 @@ Pick a layout with the buttons in the top right corner of the switcher. Faro rem
 
 ![Carousel layout](docs/screenshots/carousel.png)
 
+**fan**
+
+![Fan layout](docs/screenshots/fan.png)
+
 ## Install
 
 Releases are on the [releases page](https://github.com/prestonbrown/faro/releases).
@@ -44,7 +48,7 @@ Releases are on the [releases page](https://github.com/prestonbrown/faro/release
 ### Debian, Ubuntu, Pop!_OS
 
 ```sh
-sudo apt install ./faro_0.5.1_amd64.deb
+sudo apt install ./faro_*_amd64.deb
 ```
 
 That's all. Faro starts for everyone logged in to COSMIC, and at every login after that. The first time it runs for a user, it binds Alt+Tab and Shift+Alt+Tab in that user's COSMIC shortcuts.
@@ -98,6 +102,23 @@ You can also click a window to switch to it. In the grid layout, the × on a thu
 
 `faro show --stay-open` keeps the switcher open without Alt held down. Use it to open the switcher from a panel button or a script.
 
+## Commands
+
+| Command | Does |
+|---|---|
+| `faro daemon` | Runs Faro. Started at login; binds Alt+Tab on its first run |
+| `faro show` | Opens the switcher. Needs the daemon running |
+| `faro hide` | Closes the switcher without switching |
+| `faro bind` | Binds Alt+Tab and starts Faro at login |
+| `faro unbind` | Gives Alt+Tab back to COSMIC and stops starting at login |
+
+Options for `faro show`:
+
+- `--next`, `--previous`: if the switcher is already open, move the selection.
+- `--style <style>`: use this layout for one opening.
+- `--modifiers-held <keys>`: keys that must stay held to keep it open. Comma-separated from `ctrl`, `alt`, `shift`, `super`; default `alt`.
+- `--stay-open`: stay open after the keys are released. Pick with Enter or a click, close with Escape.
+
 ## Configuration
 
 The config file is `~/.config/faro/faro.toml`. These are the defaults:
@@ -138,6 +159,16 @@ Faro doesn't support other desktops yet.
 - If Alt+Tab does nothing, check that the daemon is running (`pgrep -a faro`) and that the shortcut can find the `faro` binary.
 - If the switcher is blank or doesn't appear, set `render_backend = "Software"`.
 - For logs, run `RUST_LOG=faro=debug faro daemon`.
+
+## Development
+
+```sh
+cargo test            # unit tests, as CI runs them
+cargo run -- daemon   # run a build in place of the installed daemon (stop that one first)
+packaging/package.sh  # build dist/faro-x86_64-linux.tar.gz and dist/faro_<version>_amd64.deb
+```
+
+Releases: bump `version` in `Cargo.toml`, commit, and push a `v<version>` tag. The release workflow runs the tests, builds both packages and attaches them to a GitHub release.
 
 ## Credits
 

@@ -12,7 +12,7 @@ use wgpu::Backends;
 use crate::ipc::Style;
 
 /// Colors come from the COSMIC theme (accent, light/dark); these are sizes.
-#[derive(Debug, Serialize, Deserialize, Clone, Copy)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq)]
 #[serde(default)]
 pub struct WindowConfig {
     pub padding: u32,
@@ -37,7 +37,7 @@ impl Default for WindowConfig {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Copy)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq)]
 #[serde(default)]
 pub struct ItemConfig {
     pub padding: u32,
@@ -59,7 +59,7 @@ impl Default for ItemConfig {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Copy)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq)]
 pub enum RenderBackend {
     Default,
     Vulkan,
@@ -96,7 +96,7 @@ impl Into<Backends> for RenderBackend {
 /// |   +--------------------+  +--------------------+   |
 /// +----------------------------------------------------+
 /// ```
-#[derive(Default, Debug, Serialize, Deserialize)]
+#[derive(Default, Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub struct Config {
     /// `Default` uses the GPU (Vulkan, else GL) and falls back to `Software`
@@ -142,12 +142,66 @@ fn load_config_or_default(path: &Path) -> Config {
     })
 }
 
-/// Sets only the `style` key of the file at `path`, creating the file (and its
-/// directory) if needed. Everything else the user wrote is kept as is. The
-/// file is replaced atomically. When `path` is a symlink, the file it points
-/// to is the one replaced, so the link stays, and the file keeps its
-/// permissions.
+/// Sets the style, as chosen from the switcher's toolbar; see `set_config_value`.
 pub fn save_style(path: &Path, style: Style) -> anyhow::Result<()> {
+    set_config_value(path, &["style"], style_name(style).into())
+}
+
+/// Sets the value at `keys` (e.g. `["window", "padding"]`) in the file at
+/// `path`, creating the file, its directory and any missing tables. Everything
+/// else the user wrote is kept as is. The file is replaced atomically, and a
+/// file that is not valid TOML is left alone. When `path` is a symlink, the
+/// file it points to is the one replaced, so the link stays, and the file
+/// keeps its permissions.
+pub fn set_config_value(path: &Path, keys: &[&str], new: toml_edit::Value) -> anyhow::Result<()> {
+    let (last, parents) = keys.split_last().context("no key to set")?;
+    edit_config(path, |doc| {
+        let mut table = doc.as_table_mut();
+        for key in parents {
+            table = table
+                .entry(key)
+                .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
+                .as_table_mut()
+                .with_context(|| format!("`{key}` in the config file is not a table"))?;
+        }
+        match table.get_mut(last).and_then(toml_edit::Item::as_value_mut) {
+            // Replacing the value in place keeps the spacing and any comment
+            // after it on the line.
+            Some(value) => {
+                let decor = value.decor().clone();
+                *value = new;
+                *value.decor_mut() = decor;
+            }
+            None => table[*last] = toml_edit::Item::Value(new),
+        }
+        Ok(())
+    })
+}
+
+/// The top-level keys Faro reads; the rest of a config file is the user's.
+const OWNED_KEYS: [&str; 5] = ["render_backend", "style", "window", "item", "pinned"];
+
+/// Removes every key Faro owns from the file, so each takes its default.
+/// Keys Faro does not know and their comments stay; a comment written
+/// directly above a removed key goes with it. A missing file stays missing.
+pub fn reset_config(path: &Path) -> anyhow::Result<()> {
+    if !path.exists() {
+        return Ok(());
+    }
+    edit_config(path, |doc| {
+        for key in OWNED_KEYS {
+            doc.remove(key);
+        }
+        Ok(())
+    })
+}
+
+/// Parses the file (empty when missing), applies `edit`, and writes the
+/// result back as `set_config_value` describes.
+fn edit_config(
+    path: &Path,
+    edit: impl FnOnce(&mut toml_edit::DocumentMut) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let path = target.as_path();
     let text = match fs::read_to_string(path) {
@@ -158,16 +212,7 @@ pub fn save_style(path: &Path, style: Style) -> anyhow::Result<()> {
     let mut doc = text
         .parse::<toml_edit::DocumentMut>()
         .context("config file is not valid TOML; not overwriting it")?;
-    match doc.get_mut("style").and_then(toml_edit::Item::as_value_mut) {
-        // Replacing the value in place keeps the spacing and any comment
-        // after it on the line.
-        Some(value) => {
-            let decor = value.decor().clone();
-            *value = style_name(style).into();
-            *value.decor_mut() = decor;
-        }
-        None => doc["style"] = toml_edit::value(style_name(style)),
-    }
+    edit(&mut doc)?;
 
     let dir = path.parent().context("config path has no parent directory")?;
     fs::create_dir_all(dir)?;
@@ -183,15 +228,16 @@ pub fn save_style(path: &Path, style: Style) -> anyhow::Result<()> {
     Ok(())
 }
 
-impl ConfigHandle {
-    fn get_config_file() -> Option<PathBuf> {
-        crate::setup::config_home().map(|dir| dir.join("faro").join(CONFIG_FILE_NAME))
-    }
+/// The config file's path for the current user (`$XDG_CONFIG_HOME/faro/faro.toml`).
+pub fn config_file_path() -> Option<PathBuf> {
+    crate::setup::config_home().map(|dir| dir.join("faro").join(CONFIG_FILE_NAME))
+}
 
+impl ConfigHandle {
     pub fn new() -> Self {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
 
-        let Some(config_path) = Self::get_config_file() else {
+        let Some(config_path) = config_file_path() else {
             tracing::warn!(
                 "Config file location could not be determined (requires XDG_CONFIG_HOME or HOME)"
             );
@@ -462,5 +508,102 @@ mod tests {
         fs::write(dir.file(), "style = \"grid\"  # my pick\n").unwrap();
         save_style(&dir.file(), Style::Strip).unwrap();
         assert_eq!(fs::read_to_string(dir.file()).unwrap(), "style = \"strip\"  # my pick\n");
+    }
+
+    #[test]
+    fn nested_key_is_added_to_an_existing_table_keeping_neighbors() {
+        let dir = TempDir::new("nested");
+        fs::write(dir.file(), "[window]\n# roomy\npadding = 30\n").unwrap();
+
+        set_config_value(&dir.file(), &["window", "border_radius"], 6.0.into()).unwrap();
+
+        let text = fs::read_to_string(dir.file()).unwrap();
+        assert!(text.contains("# roomy"), "{text}");
+        let config = load_config(&dir.file()).unwrap();
+        assert_eq!(config.window.padding, 30);
+        assert_eq!(config.window.border_radius, 6.0);
+    }
+
+    #[test]
+    fn nested_key_creates_its_table_in_a_missing_file() {
+        let dir = TempDir::new("nested-new");
+
+        set_config_value(&dir.file(), &["item", "icon_size"], 40.into()).unwrap();
+
+        let config = load_config(&dir.file()).unwrap();
+        assert_eq!(config.item.icon_size, 40);
+        assert_eq!(config.item.padding, 8);
+    }
+
+    #[test]
+    fn nested_key_replaced_in_place_keeps_its_trailing_comment() {
+        let dir = TempDir::new("nested-replace");
+        fs::write(dir.file(), "[window]\npadding = 30  # tight\n").unwrap();
+
+        set_config_value(&dir.file(), &["window", "padding"], 12.into()).unwrap();
+
+        assert_eq!(fs::read_to_string(dir.file()).unwrap(), "[window]\npadding = 12  # tight\n");
+    }
+
+    #[test]
+    fn arrays_are_written_as_toml_arrays() {
+        let dir = TempDir::new("arrays");
+        let mut gap = toml_edit::Array::new();
+        gap.push(20);
+        gap.push(8);
+        let mut pinned = toml_edit::Array::new();
+        pinned.push("firefox");
+        pinned.push("org.gnome.Nautilus");
+
+        set_config_value(&dir.file(), &["window", "gap"], gap.into()).unwrap();
+        set_config_value(&dir.file(), &["pinned"], pinned.into()).unwrap();
+
+        let config = load_config(&dir.file()).unwrap();
+        assert_eq!(config.window.gap, [20, 8]);
+        assert_eq!(config.pinned, ["firefox", "org.gnome.Nautilus"]);
+    }
+
+    #[test]
+    fn a_key_path_through_a_non_table_is_an_error_and_the_file_is_untouched() {
+        let dir = TempDir::new("not-table");
+        fs::write(dir.file(), "window = 3\n").unwrap();
+
+        assert!(set_config_value(&dir.file(), &["window", "padding"], 1.into()).is_err());
+
+        assert_eq!(fs::read_to_string(dir.file()).unwrap(), "window = 3\n");
+    }
+
+    #[test]
+    fn nested_write_refuses_a_malformed_file() {
+        let dir = TempDir::new("nested-malformed");
+        fs::write(dir.file(), "[window\npadding = \n").unwrap();
+
+        assert!(set_config_value(&dir.file(), &["window", "padding"], 1.into()).is_err());
+
+        assert_eq!(fs::read_to_string(dir.file()).unwrap(), "[window\npadding = \n");
+    }
+
+    #[test]
+    fn reset_removes_faro_keys_and_keeps_comments_and_foreign_keys() {
+        let dir = TempDir::new("reset");
+        fs::write(
+            dir.file(),
+            "# my setup\nextra = 1\nstyle = \"fan\"\npinned = [\"a\"]\nrender_backend = \"Gl\"\n\n[window]\npadding = 40\n\n[item]\nicon_size = 64\n",
+        )
+        .unwrap();
+
+        reset_config(&dir.file()).unwrap();
+
+        let text = fs::read_to_string(dir.file()).unwrap();
+        assert!(text.contains("# my setup") && text.contains("extra = 1"), "{text}");
+        let config = load_config(&dir.file()).unwrap();
+        assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn reset_does_not_create_a_missing_file() {
+        let dir = TempDir::new("reset-missing");
+        reset_config(&dir.file()).unwrap();
+        assert!(!dir.file().exists());
     }
 }

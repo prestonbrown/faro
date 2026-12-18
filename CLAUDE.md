@@ -10,8 +10,8 @@ and the config keys. Keep it in step when behavior changes.
 - `src/main.rs`: the CLI. `faro daemon` runs the switcher. `faro show` asks the daemon to show
   it (the Alt+Tab binding runs this). Plain `faro` opens the settings window and starts the
   daemon if needed.
-- `src/daemon.rs`: the daemon loop. It picks the renderer once at startup, so a
-  `render_backend` change needs a restart. Every other config change applies live.
+- `src/daemon.rs`: the daemon loop. Config changes apply live. A `render_backend`
+  change rebuilds the renderer the next time the switcher is hidden.
 - `src/gui_state.rs`: switcher state and layout math for the six layouts. Most unit tests
   live here.
 - `src/gui.rs`, `src/draw.rs`, `src/renderer.rs`, `src/theme.rs`: drawing.

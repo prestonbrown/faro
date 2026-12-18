@@ -90,7 +90,9 @@ WindowSwitcherPrevious: "/usr/bin/faro show --previous || cosmic-launcher shift-
 | Enter, or releasing Alt | Open the selection: switch to the window, or start the app |
 | Escape | Close the switcher |
 
-The grid, icons and list layouts can show two more sections besides the open windows. "Pinned" comes first and lists the apps in the `pinned` config option, with a dot on apps that have an open window. "Recently closed" comes last and lists the five most recently closed windows since Faro started, dimmed and with the time they closed. Choosing a pinned app switches to its most recent window, or starts the app if it has none. Choosing a closed window starts its app. Tab and Shift+Tab stay on open windows; use the arrow keys or the mouse to reach the other two sections. Typing also searches them, after the open windows.
+The grid, icons and list layouts can show two more sections besides the open windows. "Pinned" comes first and lists the apps in the `pinned` config option, with a bar under apps that have an open window. "Recently closed" comes last and lists the five most recently closed windows since Faro started, dimmed and with the time they closed. Choosing a pinned app switches to its most recent window, or starts the app if it has none. Choosing a closed window starts its app. Tab and Shift+Tab stay on open windows; use the arrow keys or the mouse to reach the other two sections. Typing also searches them, after the open windows, and highlights the matching text.
+
+Apps that run in a terminal open in `$TERMINAL`, or else the first installed of `cosmic-term`, `x-terminal-emulator`, `alacritty`, `foot`, `kitty`, `konsole`, `gnome-terminal` and `xterm`. When an app can't start, Faro shows a notification saying why.
 
 You can also click a window to switch to it. In the grid layout, the × on a thumbnail closes that window.
 
@@ -127,6 +129,7 @@ Colors and fonts come from your COSMIC theme. `Default` renders on the GPU and s
 - COSMIC. Faro gets windows and previews through COSMIC's Wayland protocols (`ext-foreign-toplevel-list`, `zcosmic-toplevel-info`, `zcosmic-toplevel-management`, `ext-image-copy-capture`) and draws with `wlr-layer-shell`.
 - `libxkbcommon` and `libwayland-client`.
 - Optional: a Vulkan or OpenGL driver.
+- Optional: `notify-send` (package `libnotify-bin`), for the notification when an app can't start.
 
 Faro doesn't support other desktops yet.
 

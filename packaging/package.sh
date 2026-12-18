@@ -31,7 +31,7 @@ Section: x11
 Priority: optional
 Architecture: amd64
 Depends: libc6 (>= 2.35), libxkbcommon0, libwayland-client0, procps
-Recommends: libvulkan1 | libegl1
+Recommends: libvulkan1 | libegl1, libnotify-bin
 Maintainer: Preston Brown <pbrown@brown-house.net>
 Homepage: https://github.com/prestonbrown/faro
 Description: Alt+Tab window switcher for COSMIC with live window previews

@@ -47,11 +47,13 @@ struct LaunchCommand {
 
 impl LaunchCommand {
     fn from_file(path: &Path) -> anyhow::Result<Self> {
-        // Exec values carry their own backslash rules, so the file is read unescaped.
+        // Exec values carry their own quoting and backslash rules, so the file
+        // is read raw and parse_exec applies them.
         let ini = Ini::load_from_file_opt(
             path,
             ParseOption {
                 enabled_escape: false,
+                enabled_quote: false,
                 ..Default::default()
             },
         )
@@ -244,5 +246,30 @@ mod tests {
     #[test]
     fn a_quoted_field_code_is_dropped_too() {
         assert_eq!(words(r#"app "%U" x"#), ["app", "x"]);
+    }
+
+    #[test]
+    fn a_desktop_file_with_a_quoted_program_path_keeps_the_path_whole() {
+        let dir = std::env::temp_dir().join(format!("faro launch {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("app.desktop");
+        std::fs::write(
+            &file,
+            format!(
+                "[Desktop Entry]\nType=Application\nName=App\nExec=\"/opt/My App/run\" --flag %U\nPath={}\n",
+                dir.display()
+            ),
+        )
+        .unwrap();
+        let command = LaunchCommand::from_file(&file);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            command.unwrap(),
+            LaunchCommand {
+                program: "/opt/My App/run".into(),
+                args: vec!["--flag".into()],
+                working_dir: Some(dir),
+            }
+        );
     }
 }

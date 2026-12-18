@@ -153,6 +153,14 @@ pub enum Section {
 
 /// One selectable thing on screen. The index is into the state's items,
 /// pinned apps or closed windows.
+/// A selected entry, identified by what it shows rather than by its index.
+#[derive(Debug, Clone, PartialEq)]
+enum SelectionKey {
+    Window(u32),
+    Pinned(String),
+    Closed(String, String),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Entry {
     Pinned(usize),
@@ -427,8 +435,7 @@ impl GuiState {
 
     /// Replaces the pinned apps shown in the grid, icons and list layouts.
     pub fn set_pinned(&mut self, pinned: Vec<PinnedApp>) {
-        self.pinned = pinned;
-        self.refresh_visible();
+        self.keeping_selection(|state| state.pinned = pinned);
     }
 
     pub fn pinned(&self) -> &[PinnedApp] {
@@ -490,6 +497,56 @@ impl GuiState {
         }
     }
 
+    /// What the selection points at, in terms that survive the window,
+    /// pinned and closed lists changing underneath it.
+    fn selection_key(&self) -> Option<SelectionKey> {
+        Some(match self.selected_entry()? {
+            Entry::Window(i) => SelectionKey::Window(self.items[i].id),
+            Entry::Pinned(i) => SelectionKey::Pinned(self.pinned[i].app_id.clone()),
+            Entry::Closed(i) => {
+                SelectionKey::Closed(self.closed[i].app_id.clone(), self.closed[i].title.clone())
+            }
+        })
+    }
+
+    fn position_of(&self, key: &SelectionKey) -> Option<usize> {
+        self.entries.iter().position(|&entry| match (entry, key) {
+            (Entry::Window(i), SelectionKey::Window(id)) => self.items[i].id == *id,
+            (Entry::Pinned(i), SelectionKey::Pinned(app_id)) => self.pinned[i].app_id == *app_id,
+            (Entry::Closed(i), SelectionKey::Closed(app_id, title)) => {
+                self.closed[i].app_id == *app_id && self.closed[i].title == *title
+            }
+            _ => false,
+        })
+    }
+
+    /// Applies `change` to the lists and keeps the same thing selected. When
+    /// the selected window is gone, the selection moves to the nearest window
+    /// at or before its old position, so it never drifts onto a pinned or
+    /// closed entry.
+    fn keeping_selection(&mut self, change: impl FnOnce(&mut Self)) {
+        let key = self.selection_key();
+        let old = self.selected_item;
+        change(self);
+        self.refresh_visible();
+        let found = key.as_ref().and_then(|key| self.position_of(key));
+        let index = found.or_else(|| {
+            let windows = self.window_positions();
+            windows
+                .iter()
+                .rev()
+                .find(|&&pos| pos <= old)
+                .or(windows.first())
+                .copied()
+        });
+        if let Some(index) = index
+            && index != self.selected_item
+        {
+            self.selected_item = index;
+            self.selection_position = index as f32;
+        }
+    }
+
     fn refresh_visible(&mut self) {
         let query = self.query.to_lowercase();
         self.entries = self.entries_for(&query);
@@ -505,20 +562,21 @@ impl GuiState {
     }
 
     pub fn add_item(&mut self, id: u32) {
-        self.items.push(Item::new(id));
-        self.refresh_visible();
+        self.keeping_selection(|state| state.items.push(Item::new(id)));
     }
 
     pub fn update_item_title(&mut self, id: u32, new_title: String) {
-        self.items.with_id(id, |item| item.title = new_title);
-        self.forget_reopened(id);
-        self.refresh_visible();
+        self.keeping_selection(|state| {
+            state.items.with_id(id, |item| item.title = new_title);
+            state.forget_reopened(id);
+        });
     }
 
     pub fn update_item_app_id(&mut self, id: u32, new_app_id: String) {
-        self.items.with_id(id, |item| item.app_id = new_app_id);
-        self.forget_reopened(id);
-        self.refresh_visible();
+        self.keeping_selection(|state| {
+            state.items.with_id(id, |item| item.app_id = new_app_id);
+            state.forget_reopened(id);
+        });
     }
 
     /// Drops the closed entry a window has just reopened.
@@ -539,21 +597,23 @@ impl GuiState {
     }
 
     pub fn remove_item(&mut self, id: u32) {
-        if let Some(item) = self.items.iter().find(|item| item.id == id)
-            && !item.app_id.is_empty()
-        {
-            let closed = ClosedWindow {
-                app_id: item.app_id.clone(),
-                title: item.title.clone(),
-                closed_at: Instant::now(),
-            };
-            self.closed
-                .retain(|c| !(c.app_id == closed.app_id && c.title == closed.title));
-            self.closed.insert(0, closed);
-            self.closed.truncate(CLOSED_LIMIT);
-        }
-        self.items.retain(|item| item.id != id);
-        self.refresh_visible();
+        self.keeping_selection(|state| {
+            if let Some(item) = state.items.iter().find(|item| item.id == id)
+                && !item.app_id.is_empty()
+            {
+                let closed = ClosedWindow {
+                    app_id: item.app_id.clone(),
+                    title: item.title.clone(),
+                    closed_at: Instant::now(),
+                };
+                state
+                    .closed
+                    .retain(|c| !(c.app_id == closed.app_id && c.title == closed.title));
+                state.closed.insert(0, closed);
+                state.closed.truncate(CLOSED_LIMIT);
+            }
+            state.items.retain(|item| item.id != id);
+        });
     }
 
     pub fn get_first_item_id(&self) -> Option<u32> {
@@ -1590,6 +1650,50 @@ mod tests {
             }
             assert_eq!(state.get_selected_item_id(), Some(1), "{style:?}");
         }
+    }
+
+    /// Pinned [y, p], windows 0 1 2, closed [gone2, gone1]; selects window 2.
+    fn sections_with_last_window_selected() -> GuiState {
+        let mut state = state_with_sections(Style::Grid);
+        state.select_index(4);
+        assert_eq!(state.get_selected_item_id(), Some(2));
+        state
+    }
+
+    #[test]
+    fn closing_another_window_keeps_the_selection() {
+        let mut state = sections_with_last_window_selected();
+        state.remove_item(0);
+        assert_eq!(state.get_selected_item_id(), Some(2));
+    }
+
+    #[test]
+    fn closing_the_selected_window_moves_to_a_window_not_the_closed_section() {
+        let mut state = sections_with_last_window_selected();
+        state.remove_item(2);
+        assert_eq!(state.get_selected_item_id(), Some(1));
+    }
+
+    #[test]
+    fn opening_and_reopening_windows_keeps_the_selected_closed_entry() {
+        let mut state = state_with_sections(Style::Grid);
+        state.select_index(6);
+        assert_eq!(state.selected_entry(), Some(Entry::Closed(1)));
+        state.add_item(9);
+        assert_eq!(state.selected_entry(), Some(Entry::Closed(1)));
+        state.update_item_title(9, "gone2".into());
+        state.update_item_app_id(9, "g2".into());
+        assert_eq!(state.selected_entry(), Some(Entry::Closed(0)));
+        assert_eq!(state.closed()[0].title, "gone1");
+    }
+
+    #[test]
+    fn changing_the_pinned_list_keeps_the_selected_pinned_app() {
+        let mut state = state_with_sections(Style::Grid);
+        state.select_index(1);
+        assert_eq!(state.selected_entry(), Some(Entry::Pinned(1)));
+        state.set_pinned(vec![PinnedApp::new("new", "New"), PinnedApp::new("y", "Why"), PinnedApp::new("p", "Pee")]);
+        assert_eq!(state.selected_entry(), Some(Entry::Pinned(2)));
     }
 
     #[test]

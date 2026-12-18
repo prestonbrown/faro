@@ -28,6 +28,35 @@ pub struct WindowConfig {
     pub show_delay: u32,
 }
 
+/// The switcher's maximum width, read from `window.max_width`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaxWidth {
+    /// 0 to 100: a percentage of the monitor's width.
+    Percent(u32),
+    /// Above 100: an absolute width in pixels.
+    Pixels(u32),
+}
+
+impl MaxWidth {
+    /// The width in pixels, or `None` while a percentage has no monitor width to apply to.
+    pub fn resolve(self, monitor_width: u32) -> Option<u32> {
+        match self {
+            MaxWidth::Pixels(px) => Some(px),
+            MaxWidth::Percent(percent) => Some(monitor_width * percent / 100).filter(|&px| px > 0),
+        }
+    }
+}
+
+impl WindowConfig {
+    pub fn max_width(&self) -> MaxWidth {
+        if self.max_width <= 100 {
+            MaxWidth::Percent(self.max_width)
+        } else {
+            MaxWidth::Pixels(self.max_width)
+        }
+    }
+}
+
 impl Default for WindowConfig {
     fn default() -> Self {
         Self {
@@ -368,7 +397,7 @@ impl ConfigHandle {
     }
 
     pub fn requires_monitor_width(&self) -> bool {
-        self.config.window.max_width <= 100
+        matches!(self.config.window.max_width(), MaxWidth::Percent(_))
     }
 }
 
@@ -385,6 +414,29 @@ pub fn style_name(style: Style) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn max_width_is_a_percentage_up_to_100_and_pixels_above() {
+        let width = |max_width| {
+            WindowConfig {
+                max_width,
+                ..WindowConfig::default()
+            }
+            .max_width()
+        };
+        assert_eq!(width(0), MaxWidth::Percent(0));
+        assert_eq!(width(100), MaxWidth::Percent(100));
+        assert_eq!(width(101), MaxWidth::Pixels(101));
+        assert_eq!(width(1920), MaxWidth::Pixels(1920));
+    }
+
+    #[test]
+    fn max_width_resolves_against_the_monitor() {
+        assert_eq!(MaxWidth::Percent(50).resolve(2000), Some(1000));
+        assert_eq!(MaxWidth::Percent(50).resolve(0), None);
+        assert_eq!(MaxWidth::Percent(0).resolve(2000), None);
+        assert_eq!(MaxWidth::Pixels(700).resolve(0), Some(700));
+    }
+
     use super::*;
 
     struct TempDir(PathBuf);

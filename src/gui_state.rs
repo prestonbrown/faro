@@ -2,7 +2,12 @@ use std::time::Instant;
 
 use egui::{ColorImage, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
 
-use crate::{config_worker::Config, gui::GuiEvent, ipc::Style, theme::Palette};
+use crate::{
+    config_worker::{Config, MaxWidth},
+    gui::GuiEvent,
+    ipc::Style,
+    theme::Palette,
+};
 
 /// Thumbnails are kept at this height and scaled down when drawn, so every
 /// style (small grid cards, the large carousel card) uses the same capture.
@@ -273,7 +278,7 @@ impl ItemVecExt for Vec<Item> {
 }
 
 pub struct LayoutParams {
-    window_raw_max_width: u32,
+    window_max_width: MaxWidth,
     pub window_corner_radius: f32,
     pub window_padding: u32,
     pub blur: bool,
@@ -298,7 +303,7 @@ impl LayoutParams {
         self.window_corner_radius = config.window.border_radius;
         self.window_padding = config.window.padding;
         [self.items_horizontal_gap, self.items_vertical_gap] = config.window.gap;
-        self.window_raw_max_width = config.window.max_width;
+        self.window_max_width = config.window.max_width();
         self.blur = config.window.blur;
 
         self.item_padding = config.item.padding;
@@ -314,7 +319,7 @@ impl LayoutParams {
 impl Default for LayoutParams {
     fn default() -> Self {
         let mut params = Self {
-            window_raw_max_width: 0,
+            window_max_width: MaxWidth::Percent(0),
             window_corner_radius: 0.0,
             window_padding: 0,
             blur: false,
@@ -1111,12 +1116,11 @@ impl GuiState {
     }
 
     fn get_window_max_width(&self) -> u32 {
-        if self.layout_params.window_raw_max_width > 100 {
-            return self.layout_params.window_raw_max_width;
-        };
-
-        let width = self.monitor_width * self.layout_params.window_raw_max_width / 100;
-        if width > 0 { width } else { 99999 }
+        // Unbounded until a percentage has a monitor width to apply to.
+        self.layout_params
+            .window_max_width
+            .resolve(self.monitor_width)
+            .unwrap_or(u32::MAX)
     }
 
     fn content_max_width(&self) -> u32 {
@@ -2034,10 +2038,32 @@ mod tests {
     }
 
     #[test]
+    fn percent_width_does_not_wrap_rows_until_the_monitor_width_is_known() {
+        let row_ys = |monitor_width| {
+            let mut state = state_with(&[("a", "x"), ("b", "y"), ("c", "z"), ("d", "w"), ("e", "v"), ("f", "u")]);
+            state.set_style_override(Some(Style::Grid));
+            state.layout_params.window_max_width = MaxWidth::Percent(30);
+            state.layout_params.min_window_width = 0;
+            state.set_monitor_width(monitor_width);
+            state.calculate_layout();
+            let mut ys: Vec<i32> = state
+                .layout_computed
+                .item_rects
+                .iter()
+                .map(|r| r.min.y as i32)
+                .collect();
+            ys.dedup();
+            ys.len()
+        };
+        assert_eq!(row_ys(0), 1);
+        assert!(row_ys(1000) > 1);
+    }
+
+    #[test]
     fn select_vertical_moves_between_rows() {
         let mut state = state_with(&[("a", "x"), ("b", "y"), ("c", "z")]);
         state.set_style_override(Some(Style::Grid));
-        state.layout_params.window_raw_max_width = 400;
+        state.layout_params.window_max_width = MaxWidth::Pixels(400);
         state.layout_params.min_window_width = 0;
         state.reset_selected_item();
         state.calculate_layout();

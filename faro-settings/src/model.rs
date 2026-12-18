@@ -4,7 +4,7 @@
 use std::{fs, os::unix::fs::MetadataExt, path::PathBuf, time::SystemTime};
 
 use faro::{
-    config_worker::{self, Config, RenderBackend},
+    config_worker::{self, Config, MaxWidth, RenderBackend, WindowConfig},
     ipc::Style,
 };
 
@@ -173,10 +173,14 @@ impl WidthUnit {
 }
 
 pub fn width_unit(max_width: u32) -> WidthUnit {
-    if max_width <= 100 {
-        WidthUnit::Percent
-    } else {
-        WidthUnit::Pixels
+    match (WindowConfig {
+        max_width,
+        ..WindowConfig::default()
+    })
+    .max_width()
+    {
+        MaxWidth::Percent(_) => WidthUnit::Percent,
+        MaxWidth::Pixels(_) => WidthUnit::Pixels,
     }
 }
 

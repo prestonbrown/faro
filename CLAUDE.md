@@ -37,9 +37,9 @@ and the config keys. Keep it in step when behavior changes.
   this machine's system Rust so both see the same lints. Bump them together.
 - Never run a test daemon, `faro show` or a screenshot tool on the user's desktop unless
   they agree to it for that test: the switcher takes the keyboard. Run live checks in the
-  hidden session: `tools/vdesk.sh <command>` starts a private cosmic-comp inside headless
-  sway, with its own runtime dir and config. Inside it, `WAYLAND_DISPLAY=wayland-1 grim
-  out.png` takes the screenshot, and `tools/race.sh <faro> <log> <cycles> [png]` stresses
+  hidden session: `tools/vdesk.sh <command>` starts a private cosmic-comp inside a `vdesk`,
+  with its own D-Bus, runtime dir and config. Inside it, `"$FARO_SHOT" out.png` takes the
+  screenshot, and `tools/race.sh <faro> <log> <cycles> [png]` stresses
   show/hide. If it can't cover a check, leave the check undone and say so.
 - Leave the user's own `faro daemon` running; their Alt+Tab depends on it. Stop only
   processes you started, by PID.

@@ -29,12 +29,13 @@ const FALLBACK_ACCENT: Color32 = Color32::from_rgb(0x63, 0xc5, 0xea);
 
 impl Palette {
     pub fn load() -> Self {
-        Self::load_from(cosmic_config_dir().as_deref())
+        Self::load_from(cosmic_config_dir().as_deref(), &crate::icon_helper::data_dirs())
     }
 
-    /// Reads the palette from a COSMIC config directory; `None`, or files that
-    /// are missing or unreadable, give the dark palette with the fallback accent.
-    pub fn load_from(dir: Option<&Path>) -> Self {
+    /// Reads the palette from a COSMIC config directory, with the theme COSMIC
+    /// installs under `data_dirs` for what the user never set. Files that are
+    /// missing or unreadable give the dark palette with the fallback accent.
+    pub fn load_from(dir: Option<&Path>, data_dirs: &[PathBuf]) -> Self {
         let is_dark = dir
             .and_then(|dir| fs::read_to_string(dir.join("com.system76.CosmicTheme.Mode/v1/is_dark")).ok())
             .is_none_or(|s| s.trim() != "false");
@@ -44,10 +45,7 @@ impl Palette {
         } else {
             "com.system76.CosmicTheme.Light"
         };
-        let accent = dir
-            .and_then(|dir| fs::read_to_string(dir.join(theme).join("v1/accent")).ok())
-            .and_then(|ron| parse_base_color(&ron))
-            .unwrap_or(FALLBACK_ACCENT);
+        let accent = load_accent(dir, data_dirs, theme).unwrap_or(FALLBACK_ACCENT);
 
         if is_dark {
             Self {
@@ -79,6 +77,18 @@ impl Palette {
     }
 }
 
+/// The accent in the order COSMIC itself looks it up: the user's current
+/// format, the user's older one, then the installed default.
+fn load_accent(dir: Option<&Path>, data_dirs: &[PathBuf], theme: &str) -> Option<Color32> {
+    let user = dir
+        .into_iter()
+        .flat_map(|dir| ["v2", "v1"].map(|version| dir.join(theme).join(version)));
+    let installed = data_dirs.iter().map(|dir| dir.join("cosmic").join(theme).join("v2"));
+    user.chain(installed)
+        .filter_map(|dir| fs::read_to_string(dir.join("accent")).ok())
+        .find_map(|ron| parse_base_color(&ron))
+}
+
 pub fn cosmic_config_dir() -> Option<PathBuf> {
     crate::paths::config_home().map(|dir| dir.join("cosmic"))
 }
@@ -100,9 +110,14 @@ pub fn is_theme_change(kind: &notify::EventKind, paths: &[PathBuf]) -> bool {
         })
 }
 
-/// Reads `base: (red: .., green: .., blue: ..)` from a COSMIC accent RON file.
+/// Reads `base` from a COSMIC accent RON file: `"#RRGGBBAA"` in version 2,
+/// `(red: .., green: .., blue: ..)` in version 1.
 fn parse_base_color(ron: &str) -> Option<Color32> {
-    let base = &ron[ron.find("base:")?..];
+    let base = ron[ron.find("base:")? + "base:".len()..].trim_start();
+    if let Some(hex) = base.strip_prefix("\"#") {
+        let channel = |at: usize| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok();
+        return Some(Color32::from_rgb(channel(0)?, channel(2)?, channel(4)?));
+    }
     let base = &base[..base.find(')')?];
     let channel = |name: &str| -> Option<u8> {
         let rest = &base[base.find(name)? + name.len()..];
@@ -183,11 +198,11 @@ mod tests {
         write_theme(&dir, "com.system76.CosmicTheme.Dark/v1/accent", RED);
         write_theme(&dir, "com.system76.CosmicTheme.Light/v1/accent", BLUE);
         write_theme(&dir, "com.system76.CosmicTheme.Mode/v1/is_dark", "true");
-        let dark = Palette::load_from(Some(&dir));
+        let dark = Palette::load_from(Some(&dir), &[]);
         assert_eq!(dark.accent, Color32::from_rgb(255, 0, 0));
 
         write_theme(&dir, "com.system76.CosmicTheme.Mode/v1/is_dark", "false");
-        let light = Palette::load_from(Some(&dir));
+        let light = Palette::load_from(Some(&dir), &[]);
         assert_eq!(light.accent, Color32::from_rgb(0, 0, 255));
         assert_ne!(light.panel, dark.panel);
         let _ = fs::remove_dir_all(&dir);
@@ -196,9 +211,40 @@ mod tests {
     #[test]
     fn palette_without_theme_files_uses_the_fallback_accent() {
         let dir = scratch_dir("empty");
-        assert_eq!(Palette::load_from(Some(&dir)).accent, FALLBACK_ACCENT);
-        assert_eq!(Palette::load_from(None).accent, FALLBACK_ACCENT);
+        assert_eq!(Palette::load_from(Some(&dir), &[]).accent, FALLBACK_ACCENT);
+        assert_eq!(Palette::load_from(None, &[]).accent, FALLBACK_ACCENT);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_accent_comes_from_the_current_format_then_the_old_one_then_the_installed_theme() {
+        let dir = scratch_dir("versions");
+        let (user, data) = (dir.join("config"), dir.join("share"));
+        let accent = || Palette::load_from(Some(&user), std::slice::from_ref(&data)).accent;
+
+        write_theme(
+            &data,
+            "cosmic/com.system76.CosmicTheme.Dark/v2/accent",
+            r##"(base: "#63D0DFFF", hover: "#000000FF")"##,
+        );
+        assert_eq!(accent(), Color32::from_rgb(0x63, 0xd0, 0xdf));
+
+        write_theme(&user, "com.system76.CosmicTheme.Dark/v1/accent", RED);
+        assert_eq!(accent(), Color32::from_rgb(255, 0, 0));
+
+        write_theme(
+            &user,
+            "com.system76.CosmicTheme.Dark/v2/accent",
+            "(\n    base: \"#FFAD00FF\",\n    hover: \"#E09E14FF\",\n)",
+        );
+        assert_eq!(accent(), Color32::from_rgb(255, 173, 0));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_malformed_hex_accent_is_rejected() {
+        assert_eq!(parse_base_color("(base: \"#FFA\")"), None);
+        assert_eq!(parse_base_color("(base: \"#GG0000FF\")"), None);
     }
 
     #[test]
@@ -210,6 +256,7 @@ mod tests {
         let modify = EventKind::Modify(ModifyKind::Any);
         let changed = |kind: &EventKind, path: &str| is_theme_change(kind, &[PathBuf::from(path)]);
         assert!(changed(&modify, "/c/cosmic/com.system76.CosmicTheme.Dark/v1/accent"));
+        assert!(changed(&modify, "/c/cosmic/com.system76.CosmicTheme.Dark/v2/accent"));
         assert!(changed(&modify, "/c/cosmic/com.system76.CosmicTheme.Mode/v1/is_dark"));
         assert!(!changed(&modify, "/c/cosmic/com.system76.CosmicTheme.Dark/v1/success"));
         assert!(!changed(&modify, "/c/cosmic/com.system76.Other/v1/accent"));

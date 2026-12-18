@@ -14,8 +14,8 @@ use tokio::sync::{
     mpsc::{self, UnboundedReceiver, UnboundedSender},
 };
 
-/// Most blocking jobs (resizes, icon lookups) running at once. A burst waits
-/// for a slot instead of occupying a thread of the blocking pool each.
+/// Most blocking jobs one worker (a resizer, the icon lookup) runs at once. A
+/// burst waits for a slot instead of occupying a thread of the blocking pool each.
 pub const BLOCKING_JOBS: usize = 2;
 
 /// Runs `job` on a blocking-pool thread once one of `slots` is free, so the
@@ -250,6 +250,32 @@ mod tests {
         assert!(!delivered.accept(&"a", first), "older after newer");
         assert!(!delivered.accept(&"a", second), "the same result twice");
         assert!(delivered.accept(&"b", other), "another key is independent");
+    }
+
+    #[tokio::test]
+    async fn a_late_older_result_is_skipped_on_receive() {
+        let mut resizer = ImageResizer::default();
+        for (key, sequence, width) in [("a", 2, 20), ("a", 1, 10), ("b", 3, 30)] {
+            let image = Image::new(width, 1, PixelType::U8x3);
+            resizer.sender.send((key, sequence, image)).unwrap();
+        }
+        let mut shown = Vec::new();
+        for _ in 0..2 {
+            let (key, image) = resizer.recv().await.unwrap();
+            shown.push((key, image.width()));
+        }
+        assert_eq!(shown, [("a", 20), ("b", 30)]);
+    }
+
+    #[tokio::test]
+    async fn blocking_jobs_wait_for_a_free_slot() {
+        let slots = Arc::new(Semaphore::new(1));
+        let held = slots.clone().acquire_owned().await.unwrap();
+        let job = tokio::spawn(run_blocking(slots, || 7));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!job.is_finished(), "no slot is free");
+        drop(held);
+        assert_eq!(job.await.unwrap(), Some(7));
     }
 
     fn rgb(width: u32, height: u32) -> (Vec<u8>, u32) {

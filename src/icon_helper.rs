@@ -65,6 +65,11 @@ lazy_static! {
         Mutex::new((Instant::now(), Arc::new(IconHelper::load_desktop_entries())));
 }
 
+/// The XDG data directories, most specific first.
+pub fn data_dirs() -> Vec<PathBuf> {
+    DATA_DIRS.clone()
+}
+
 /// One test of whether a desktop entry belongs to an app id.
 type MatchRule = &'static dyn Fn(&DesktopEntry, &str) -> bool;
 

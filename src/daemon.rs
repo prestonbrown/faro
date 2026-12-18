@@ -373,6 +373,8 @@ impl Daemon {
             Wake::Gui(event) => self.handle_gui_event(event),
             Wake::Config(ConfigEvent::Updated) => {
                 self.gui.update_from_config(self.config_handle.get_config());
+                // Covers a COSMIC config directory created after the watch was set up.
+                self.gui.reload_palette();
                 Ok(())
             }
             Wake::Config(ConfigEvent::ThemeChanged) => {

@@ -378,6 +378,8 @@ pub mod metrics {
     pub const CAROUSEL_NEAR: f32 = 0.74;
     pub const CAROUSEL_BEYOND: f32 = 0.24;
     pub const CAROUSEL_TURN_DEGREES: f32 = 50.0;
+    /// Carousel: how much larger the selected card is drawn than the rest.
+    pub const CAROUSEL_SELECTED_GROW: f32 = 1.15;
     pub const CAROUSEL_SIDE_CARDS: usize = 6;
     /// Fan: thumbnail height and arc radius as shares of the stage height,
     /// the angle between cards, how much the raised card grows, and how many
@@ -1466,6 +1468,9 @@ pub struct CarouselCard {
     pub z: f32,
     /// Turn about the vertical axis, in radians.
     pub angle: f32,
+    /// Size multiplier: `CAROUSEL_SELECTED_GROW` at the center, easing to 1
+    /// one card away.
+    pub grow: f32,
 }
 
 pub fn carousel_card(d: f32, spread: f32) -> CarouselCard {
@@ -1474,10 +1479,15 @@ pub fn carousel_card(d: f32, spread: f32) -> CarouselCard {
     let near = d.abs().min(1.0);
     let beyond = (d.abs() - 1.0).max(0.0);
     let side = d.signum();
+    let extra = CAROUSEL_SELECTED_GROW - 1.0;
+    // Neighbors step aside by the half-width the selected card gains, so the
+    // larger card covers no more of them.
+    let make_room = near * extra * w / 2.0;
     CarouselCard {
-        x: side * (near * CAROUSEL_NEAR + beyond * CAROUSEL_BEYOND) * w * spread,
+        x: side * ((near * CAROUSEL_NEAR + beyond * CAROUSEL_BEYOND) * w + make_room) * spread,
         z: (near * CAROUSEL_DEPTH_NEAR + beyond * CAROUSEL_DEPTH_BEYOND) * w,
         angle: -side * near * CAROUSEL_TURN_DEGREES.to_radians(),
+        grow: 1.0 + extra * (1.0 - near),
     }
 }
 
@@ -1485,10 +1495,11 @@ impl CarouselCard {
     /// Screen offset from the selected card's center of the point `u` along
     /// the card's width from its center, and the perspective scale there.
     pub fn project(&self, u: f32) -> (f32, f32) {
+        let u = u * self.grow;
         let world_x = self.x + u * self.angle.cos();
         let world_z = self.z + u * self.angle.sin();
         let scale = metrics::CAROUSEL_FOCAL / (metrics::CAROUSEL_FOCAL + world_z);
-        (world_x * scale, scale)
+        (world_x * scale, scale * self.grow)
     }
 }
 
@@ -1980,6 +1991,28 @@ mod tests {
         let (x2, _) = spring(x, v, 2.0, 1.0 / 60.0);
         let (x2_from_rest, _) = spring(x, 0.0, 2.0, 1.0 / 60.0);
         assert!(x2 > x2_from_rest);
+    }
+
+    /// The selected carousel card is drawn 15% larger and shrinks to normal
+    /// size as it moves one card away; its neighbors stay as visible.
+    #[test]
+    fn carousel_selected_card_is_larger_and_neighbors_stay_visible() {
+        let w = 420.0 * 0.6 * 1.6 + 20.0;
+        let half_width = |d: f32| carousel_card(d, 1.0).project(w / 2.0).0 - carousel_card(d, 1.0).project(0.0).0;
+        assert!((half_width(0.0) - 1.15 * w / 2.0).abs() < 0.5, "selected half width {}", half_width(0.0));
+        let (_, height_scale) = carousel_card(0.0, 1.0).project(0.0);
+        assert!((height_scale - 1.15).abs() < 0.001, "selected height scale {height_scale}");
+        assert_eq!(carousel_card(1.0, 1.0).grow, 1.0);
+        assert_eq!(carousel_card(-2.0, 1.0).grow, 1.0);
+        let halfway = carousel_card(0.5, 1.0).grow;
+        assert!(halfway > 1.0 && halfway < 1.15, "halfway grow {halfway}");
+
+        // How much of the right neighbor shows past the selected card's edge.
+        let center_edge = carousel_card(0.0, 1.0).project(w / 2.0).0;
+        let neighbor = carousel_card(1.0, 1.0);
+        let neighbor_outer = neighbor.project(w / 2.0).0.max(neighbor.project(-w / 2.0).0);
+        let visible = neighbor_outer - center_edge;
+        assert!(visible > 0.55 * w, "neighbor shows {visible} of {w}");
     }
 
     #[test]

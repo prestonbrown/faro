@@ -16,7 +16,7 @@ Pick a layout with the buttons in the top right corner of the switcher. The gear
 | `icons` | App icons with two-line titles |
 | `strip` | A single row of icons, with the selected window's title below |
 | `list` | One row per window: icon, title, time since last use |
-| `carousel` | Thumbnails in a 3D row, with the selected window facing front. Switching swings the row past the new window and lets it settle. |
+| `carousel` | Thumbnails in a 3D row, with the selected window facing front and drawn larger. Switching swings the row past the new window and lets it settle. |
 | `fan` | Thumbnails fanned out like playing cards. The selected app's other windows are outlined, and the caption shows when the window was last used. |
 
 **grid**

@@ -1,4 +1,5 @@
 use std::{
+    collections::HashSet,
     env,
     ffi::OsStr,
     fs,
@@ -7,12 +8,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::launch::parse_exec;
+use crate::{
+    image_resizer::{BLOCKING_JOBS, run_blocking},
+    launch::parse_exec,
+};
 use anyhow::Context;
 use image::{DynamicImage, ImageReader};
 use ini::Ini;
 use lazy_static::lazy_static;
-use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::{
+    Semaphore,
+    mpsc::{self, UnboundedReceiver, UnboundedSender},
+};
 
 pub struct IconHelper;
 
@@ -298,8 +305,11 @@ impl IconHelper {
 }
 
 pub struct IconWorker {
-    sender: UnboundedSender<(String, DynamicImage)>,
-    receiver: UnboundedReceiver<(String, DynamicImage)>,
+    sender: UnboundedSender<(String, Option<DynamicImage>)>,
+    receiver: UnboundedReceiver<(String, Option<DynamicImage>)>,
+    slots: Arc<Semaphore>,
+    /// App ids whose lookup has been requested and not yet answered.
+    in_flight: HashSet<String>,
 }
 
 impl Default for IconWorker {
@@ -311,21 +321,40 @@ impl Default for IconWorker {
 impl IconWorker {
     pub fn new() -> Self {
         let (sender, receiver) = mpsc::unbounded_channel();
-        Self { sender, receiver }
+        Self {
+            sender,
+            receiver,
+            slots: Arc::new(Semaphore::new(BLOCKING_JOBS)),
+            in_flight: HashSet::new(),
+        }
     }
 
+    /// Looks the icon up on the blocking pool, once per app id at a time.
     pub fn get_icon(&mut self, app_id: impl Into<String>) {
         let app_id = app_id.into();
+        if !self.in_flight.insert(app_id.clone()) {
+            return;
+        }
         let sender = self.sender.clone();
+        let slots = self.slots.clone();
         tokio::spawn(async move {
-            if let Some(icon) = IconHelper::get_icon_for_app_id(&app_id) {
-                let _ = sender.send((app_id, icon));
-            }
+            let lookup = app_id.clone();
+            let icon = run_blocking(slots, move || IconHelper::get_icon_for_app_id(&lookup))
+                .await
+                .flatten();
+            let _ = sender.send((app_id, icon));
         });
     }
 
+    /// The next icon found; apps without an icon are skipped.
     pub async fn recv(&mut self) -> Option<(String, DynamicImage)> {
-        self.receiver.recv().await
+        loop {
+            let (app_id, icon) = self.receiver.recv().await?;
+            self.in_flight.remove(&app_id);
+            if let Some(icon) = icon {
+                return Some((app_id, icon));
+            }
+        }
     }
 }
 

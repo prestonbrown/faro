@@ -591,7 +591,7 @@ impl Daemon {
             if self.wayland_client.has_surfaces() {
                 return Ok(());
             }
-            tracing::trace!("VISIBILITY CALLED");
+            tracing::trace!("showing the switcher");
             self.gui.reset_selected_item();
             if self.reveal_deadline.is_some() {
                 self.gui.hold();
@@ -621,7 +621,7 @@ impl Daemon {
             for id in self.wayland_client.toplevel_ids() {
                 self.wayland_client.capture_toplevel(id, &qh);
             }
-            tracing::trace!("SURFACES CREATED");
+            tracing::trace!("surfaces requested, captures started");
         } else {
             self.configured = false;
             self.renderer.destroy_surface(&mut self.wayland_client)?;
@@ -638,8 +638,8 @@ impl Daemon {
     fn paint(&mut self) -> anyhow::Result<()> {
         self.pending_repaint = false;
 
-        tracing::trace!("PAINT COMPLETE");
         self.renderer.render(&mut self.wayland_client, &mut self.gui)?;
+        tracing::trace!("painted");
 
         // Keep frames coming while something is moving.
         if self.visible && self.gui.is_animating() {

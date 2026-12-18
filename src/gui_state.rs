@@ -195,8 +195,6 @@ pub enum Section {
     Closed,
 }
 
-/// One selectable thing on screen. The index is into the state's items,
-/// pinned apps or closed windows.
 /// A selected entry, identified by what it shows rather than by its index.
 #[derive(Debug, Clone, PartialEq)]
 enum SelectionKey {
@@ -205,6 +203,8 @@ enum SelectionKey {
     Closed(String, String),
 }
 
+/// One selectable thing on screen. The index is into the state's items,
+/// pinned apps or closed windows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Entry {
     Pinned(usize),
@@ -378,25 +378,31 @@ pub mod metrics {
     pub const FAN_LIFT: f32 = 0.06;
     /// Fan: the scale of a card that is not raised.
     pub const FAN_LOWERED_SCALE: f32 = 0.92;
-    /// Carousel: thumbnail height as a share of the stage height; how far the
-    /// first neighbor and each card after it sit from the center, in card
-    /// widths; how far a neighbor turns away; how many cards show each side.
+    /// Carousel: height of the title strip above each card's thumbnail.
     pub const CAROUSEL_HEADER: f32 = 40.0;
+    /// Carousel: thumbnail height as a share of the stage height.
     pub const CAROUSEL_THUMB: f32 = 0.6;
+    /// Carousel: how far the first neighbor sits from the center, in card widths.
     pub const CAROUSEL_NEAR: f32 = 0.74;
+    /// Carousel: how far each card after the first neighbor sits from the one before, in card widths.
     pub const CAROUSEL_BEYOND: f32 = 0.24;
+    /// Carousel: how far a neighbor turns away.
     pub const CAROUSEL_TURN_DEGREES: f32 = 50.0;
     /// Carousel: how much larger the selected card is drawn than the rest.
     pub const CAROUSEL_SELECTED_GROW: f32 = 1.15;
+    /// Carousel: how many cards show each side.
     pub const CAROUSEL_SIDE_CARDS: usize = 6;
-    /// Fan: thumbnail height and arc radius as shares of the stage height,
-    /// the angle between cards, how much the raised card grows, and how many
-    /// cards show each side.
+    /// Fan: height of the title strip above each card's thumbnail.
     pub const FAN_HEADER: f32 = 38.0;
+    /// Fan: thumbnail height as a share of the stage height.
     pub const FAN_THUMB: f32 = 0.52;
+    /// Fan: arc radius as a share of the stage height.
     pub const FAN_RADIUS: f32 = 3.0;
+    /// Fan: the angle between neighboring cards.
     pub const FAN_STEP_DEGREES: f32 = 6.0;
+    /// Fan: how much larger the raised card is drawn than the rest.
     pub const FAN_RAISED_SCALE: f32 = 1.08;
+    /// Fan: how many cards show each side.
     pub const FAN_SIDE_CARDS: usize = 7;
     pub const DOCK_CELL: f32 = 68.0;
     pub const DOCK_GAP: f32 = 6.0;
@@ -624,11 +630,8 @@ impl GuiState {
         self.keeping_selection(|state| state.pinned = pinned);
     }
 
-    pub fn pinned(&self) -> &[PinnedApp] {
-        &self.pinned
-    }
-
     /// The most recently closed windows, newest first.
+    #[cfg(test)]
     pub fn closed(&self) -> &[ClosedWindow] {
         &self.closed
     }

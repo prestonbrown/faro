@@ -85,7 +85,7 @@ impl WgpuRenderer {
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::default(),
-                compatible_surface: None, // Note: may possibly need to pass surface here. lazy init if this causes problems down the line
+                compatible_surface: None,
                 force_fallback_adapter: false,
             })
             .await?;

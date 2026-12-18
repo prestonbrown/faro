@@ -7,7 +7,6 @@ use egui::Color32;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
-    pub is_dark: bool,
     pub accent: Color32,
     /// Panel fill, drawn over the compositor's background blur.
     pub panel: Color32,
@@ -42,7 +41,6 @@ impl Palette {
 
         if is_dark {
             Self {
-                is_dark,
                 accent,
                 panel: Color32::from_rgba_unmultiplied(0x20, 0x22, 0x26, 0xc8),
                 panel_border: Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 0x1c),
@@ -56,7 +54,6 @@ impl Palette {
             }
         } else {
             Self {
-                is_dark,
                 accent,
                 panel: Color32::from_rgba_unmultiplied(0xf4, 0xf4, 0xf6, 0xc8),
                 panel_border: Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 0x1c),

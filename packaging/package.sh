@@ -31,10 +31,10 @@ Depends: libc6 (>= 2.35), libxkbcommon0, libwayland-client0
 Recommends: libvulkan1 | libegl1
 Maintainer: Preston Brown <pbrown@brown-house.net>
 Homepage: https://github.com/prestonbrown/faro
-Description: window switcher for COSMIC that deals your windows like cards
- Hold Alt and flick through live previews of every window in one of six
- layouts (grid, icons, strip, list, 3D carousel, card fan). Search as you
- type, follows the COSMIC theme, renders on the GPU.
+Description: Alt+Tab window switcher for COSMIC with live window previews
+ Faro shows a live preview of each open window and has six layouts: grid,
+ icons, strip, list, carousel and fan. Typing filters the list. Faro uses the
+ COSMIC theme colors and fonts.
 CONTROL
 dpkg-deb --root-owner-group --build "$deb" "dist/faro_${version}_amd64.deb" >/dev/null
 

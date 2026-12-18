@@ -1,53 +1,65 @@
 # Faro
 
-A window switcher for the [COSMIC](https://system76.com/cosmic) desktop that deals your windows to you like cards. Hold Alt, flick through live previews, and let go on the one you want.
+Faro is an Alt+Tab window switcher for the COSMIC desktop. It shows a live preview of each open window, on every workspace, and has six layouts.
 
-Named for the faro shuffle, the perfect riffle that interleaves a deck card by card.
+![Fan layout](docs/screenshots/fan.png)
 
-## Features
+## Layouts
 
-- **Live previews** of every window, on every workspace
-- **Six layouts.** Switch between them with the buttons in the switcher's top right corner, or set one in the config file:
+Pick a layout with the buttons in the top right corner of the switcher. Faro remembers your choice. You can also set it in the config file, or pass `--style` for a single opening.
 
-  | style | what it shows |
-  |---|---|
-  | `grid` | live thumbnails in rows, with number badges and a close button |
-  | `icons` | large icons with two-line titles |
-  | `strip` | one row of icons, with the selected window's title underneath |
-  | `list` | icon, title, and when each window was last used |
-  | `carousel` | 3D cover flow with the selected window facing you |
-  | `fan` | windows dealt like a hand of cards; the selected app's other windows are outlined, and each card says how long ago you used it |
+| Style | Shows |
+|---|---|
+| `grid` | Thumbnails in rows, with a number badge and a close button on each |
+| `icons` | App icons with two-line titles |
+| `strip` | A single row of icons, with the selected window's title below |
+| `list` | One row per window: icon, title, time since last use |
+| `carousel` | Thumbnails in a 3D row, with the selected window facing front |
+| `fan` | Thumbnails fanned out like playing cards. The selected app's other windows are outlined, and the caption shows when the window was last used. |
 
-- **Search as you type** to filter windows by title or app
-- **Matches your desktop:** COSMIC accent color, light or dark theme, system font, background blur
-- **Sharp at any scale,** including fractional scales like 125%
-- **GPU rendering** (Vulkan or GL), falling back to software rendering when no GPU is usable
-- **Smooth motion:** the selection slides, the carousel and fan turn, and the switcher fades in
+**grid**
+
+![Grid layout](docs/screenshots/grid.png)
+
+**icons**
+
+![Icons layout](docs/screenshots/icons.png)
+
+**strip**
+
+![Strip layout](docs/screenshots/strip.png)
+
+**list**
+
+![List layout](docs/screenshots/list.png)
+
+**carousel**
+
+![Carousel layout](docs/screenshots/carousel.png)
 
 ## Install
 
-### Debian, Ubuntu, Pop!_OS
+Releases are on the [releases page](https://github.com/prestonbrown/faro/releases).
 
-Download the `.deb` from the [latest release](https://github.com/prestonbrown/faro/releases/latest), then:
+Debian, Ubuntu, Pop!_OS:
 
 ```sh
-sudo apt install ./faro_*_amd64.deb
+sudo apt install ./faro_0.5.0_amd64.deb
 ```
 
-### Any distribution
+Other distributions: extract `faro-x86_64-linux.tar.gz` and copy `faro` to a directory on your `PATH`, such as `~/.local/bin`.
 
-Download `faro-x86_64-linux.tar.gz` from the [latest release](https://github.com/prestonbrown/faro/releases/latest) and put `faro` somewhere on your `PATH`, such as `~/.local/bin`.
-
-### From source
+From source (needs Rust and the Wayland and xkbcommon headers; on Debian and Ubuntu, `libwayland-dev` and `libxkbcommon-dev`):
 
 ```sh
-sudo apt install libwayland-dev libxkbcommon-dev   # Debian/Ubuntu names
 cargo install --locked --git https://github.com/prestonbrown/faro
 ```
 
-## Set up on COSMIC
+## Setup
 
-1. **Start Faro at login.** Create `~/.config/autostart/faro.desktop`:
+Faro has two parts: `faro daemon` runs in the background and keeps the previews current, and `faro show` opens the switcher.
+
+1. Start the daemon at login. Create `~/.config/autostart/faro.desktop`:
 
    ```ini
    [Desktop Entry]
@@ -57,9 +69,9 @@ cargo install --locked --git https://github.com/prestonbrown/faro
    NoDisplay=true
    ```
 
-   Then start it once for this session: `faro daemon &`
+   To start it now without logging out, run `faro daemon &`.
 
-2. **Point Alt+Tab at Faro.** Add these two lines to `~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions`. Create the file if it doesn't exist; it is a list in braces:
+2. Bind Alt+Tab. In `~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions`, set:
 
    ```ron
    {
@@ -68,41 +80,38 @@ cargo install --locked --git https://github.com/prestonbrown/faro
    }
    ```
 
-   If `faro` isn't on the session's `PATH`, use its full path (for example `/usr/bin/faro` or `/home/you/.local/bin/faro`).
+   If the file already has entries, add these two lines inside the braces. If COSMIC can't find `faro`, use the full path, such as `/usr/bin/faro`.
 
-To go back to the built-in switcher, delete the two lines.
+To go back to COSMIC's built-in switcher, remove those two lines.
 
-## Use
+## Keys
 
-| key | action |
+| Key | Action |
 |---|---|
-| Tab / Shift+Tab, arrows | move the selection |
-| 1–9 | jump to a window |
-| type | filter by title or app |
-| Enter, or release Alt | switch to the selected window |
-| Escape | close without switching |
+| Tab, Shift+Tab, arrow keys | Move the selection |
+| 1–9 | Select a window by its number |
+| Typing | Filter by window title or app ID |
+| Enter, or releasing Alt | Switch to the selected window |
+| Escape | Close the switcher |
 
-Clicking a window switches to it, and the × on a grid card closes that window.
+You can also click a window to switch to it. In the grid layout, the × on a thumbnail closes that window.
 
-`faro show --pinned` opens the switcher without needing Alt held, which is handy for a launcher button. `faro show --style fan` opens it in a given layout just once.
+`faro show --pinned` keeps the switcher open without Alt held down. Use it to open the switcher from a panel button or a script.
 
 ## Configuration
 
-Faro reads `~/.config/faro/faro.toml`:
+The config file is `~/.config/faro/faro.toml`. These are the defaults:
 
 ```toml
-# grid, icons, strip, list, carousel or fan
-style = "grid"
-
-# Default uses the GPU and falls back to Software; Vulkan, Gl or Software force one
-render_backend = "Default"
+style = "grid"              # grid, icons, strip, list, carousel, fan
+render_backend = "Default"  # Default, Vulkan, Gl, Software
 
 [window]
 padding = 18
 border_radius = 14
 gap = [14, 14]
-max_width = 50        # 1-100: percent of the screen width; above 100: pixels
-blur = true           # blur what's behind the switcher
+max_width = 50              # 1-100 is a percentage of the screen width; above 100 is pixels
+blur = true                 # blur the desktop behind the switcher
 
 [item]
 padding = 8
@@ -112,21 +121,22 @@ icon_size = 20
 thumbnail_height = 130
 ```
 
-Colors come from your COSMIC theme.
+Colors and fonts come from your COSMIC theme. `Default` renders on the GPU and switches to software rendering if no GPU is available.
 
 ## Requirements
 
-- COSMIC (Epoch 1 or later). Faro uses COSMIC's window list and window-capture protocols (`ext-foreign-toplevel-list`, `zcosmic-toplevel-info`/`-management`, `ext-image-copy-capture`) and `wlr-layer-shell`.
-- `libxkbcommon` and `libwayland-client`. A Vulkan or GL driver is optional.
+- COSMIC. Faro gets windows and previews through COSMIC's Wayland protocols (`ext-foreign-toplevel-list`, `zcosmic-toplevel-info`, `zcosmic-toplevel-management`, `ext-image-copy-capture`) and draws with `wlr-layer-shell`.
+- `libxkbcommon` and `libwayland-client`.
+- Optional: a Vulkan or OpenGL driver.
 
-Other Wayland desktops are not supported yet.
+Faro doesn't support other desktops yet.
 
 ## Troubleshooting
 
-- **Nothing shows on Alt+Tab.** Check that `faro daemon` is running (`pgrep -a faro`) and that the shortcut uses a path the session can find.
-- **The switcher doesn't appear, or draws blank.** Set `render_backend = "Software"` in the config file.
-- **See what it's doing:** `RUST_LOG=faro=debug faro daemon`.
+- If Alt+Tab does nothing, check that the daemon is running (`pgrep -a faro`) and that the shortcut can find the `faro` binary.
+- If the switcher is blank or doesn't appear, set `render_backend = "Software"`.
+- For logs, run `RUST_LOG=faro=debug faro daemon`.
 
-## Credits and license
+## Credits
 
-Faro started as a port of [alttabway](https://github.com/radiantly/alttabway) by radiantly, a switcher for Hyprland and Sway, and keeps its LGPL-3.0 license. See [LICENSE](LICENSE).
+Faro began as a port of [alttabway](https://github.com/radiantly/alttabway) by radiantly, a switcher for Hyprland and Sway. It is licensed under the LGPL-3.0, like alttabway. See [LICENSE](LICENSE).

@@ -2,7 +2,7 @@
 name = "faro"
 version = "0.5.0"
 edition = "2024"
-description = "A window switcher for COSMIC that deals your windows like cards: live previews, six layouts, search as you type"
+description = "Alt+Tab window switcher for COSMIC with live window previews"
 repository = "https://github.com/prestonbrown/faro"
 license = "LGPL-3.0-only"
 include = ["**/*.rs"]

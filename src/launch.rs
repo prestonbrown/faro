@@ -86,7 +86,7 @@ fn on_path(program: &str) -> bool {
 
 /// Starts `command` detached from Faro: its own process group, no standard
 /// streams, and `/` as the working directory unless the command has one.
-/// The child is reaped when it exits, so it never lingers as a zombie.
+/// The program is not Faro's child, so it never lingers as Faro's zombie.
 ///
 /// A launcher's activation token in Faro's own environment is spent once
 /// Faro has used it, so the child gets one only when `command` sets it.
@@ -99,15 +99,25 @@ pub fn spawn_detached(command: &mut Command) -> std::io::Result<()> {
             command.env_remove(var);
         }
     }
-    let mut child = command
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
+        .process_group(0);
+    // SAFETY: only fork and _exit run between fork and exec, both
+    // async-signal-safe.
+    unsafe {
+        command.pre_exec(|| match libc::fork() {
+            -1 => Err(std::io::Error::last_os_error()),
+            // The grandchild goes on to exec the program.
+            0 => Ok(()),
+            _ => libc::_exit(0),
+        });
+    }
+    // The child exits as soon as it has forked, so the program is adopted by
+    // the session's reaper, which also covers programs still running when the
+    // daemon re-executes itself.
+    command.spawn()?.wait()?;
     Ok(())
 }
 
@@ -661,6 +671,35 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(token, "tok-123");
+    }
+
+    #[test]
+    fn a_program_that_cannot_start_is_an_error() {
+        let err = spawn_detached(&mut Command::new("/nonexistent/faro-test-program")).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn a_started_program_is_not_a_child_of_faro() {
+        let dir = std::env::temp_dir().join(format!("faro-ppid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("ppid");
+        let script = format!("printf %s \"$PPID\" > '{}.tmp' && mv '{0}.tmp' '{0}'", out.display());
+
+        spawn_detached(Command::new("/bin/sh").args(["-c", &script])).unwrap();
+
+        let mut ppid = String::new();
+        for _ in 0..200 {
+            ppid = std::fs::read_to_string(&out).unwrap_or_default();
+            if !ppid.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!ppid.is_empty(), "the program never ran");
+        assert_ne!(ppid, std::process::id().to_string());
     }
 
     #[test]

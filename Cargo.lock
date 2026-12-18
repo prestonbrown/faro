@@ -2017,6 +2017,7 @@ dependencies = [
  "futures-util",
  "image",
  "lazy_static",
+ "libc",
  "notify",
  "raw-window-handle",
  "resvg",

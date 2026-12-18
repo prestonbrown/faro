@@ -1,4 +1,4 @@
-use std::{mem, time::Duration};
+use std::{collections::HashMap, mem, time::Duration};
 
 use anyhow::Context;
 use smithay_client_toolkit::reexports::client::{EventQueue, protocol::wl_shm::Format};
@@ -10,7 +10,6 @@ use tracing::{debug, trace};
 
 use crate::{
     config_worker::{ConfigEvent, ConfigHandle, RenderBackend},
-    geometry_worker::{GeometryWorker, GeometryWorkerEvent},
     gui::{Gui, GuiEvent},
     image_resizer::ImageResizer,
     ipc::{AlttabwayIpc, Direction, IpcCommand, Modifier},
@@ -36,7 +35,9 @@ pub struct Daemon {
     gui: Gui,
     pending_repaint: bool,
 
-    geometry_worker: GeometryWorker<u32>,
+    /// Previews that arrived while the switcher was open and would change an
+    /// item's width; applied on hide so the open layout doesn't reflow.
+    pending_previews: HashMap<u32, (Vec<u8>, u32)>,
 
     ipc_listener: UnboundedReceiver<IpcCommand>,
     visible: bool,
@@ -56,7 +57,6 @@ impl Daemon {
         // IPC Listener makes sure that this is the only instance running
         let ipc_listener = AlttabwayIpc::start_server().await?;
         let config_handle = ConfigHandle::new();
-        let geometry_worker = GeometryWorker::new()?;
 
         let (wayland_client, wayland_client_q, wayland_client_rx) = WaylandClient::init()?;
 
@@ -82,7 +82,7 @@ impl Daemon {
             preview_resizer,
             gui: Gui::new(config_handle.get_config()),
             pending_repaint: false,
-            geometry_worker,
+            pending_previews: HashMap::new(),
             ipc_listener,
             visible: false,
             screenshot_timer: Timer::new(Duration::from_secs(5)),
@@ -177,6 +177,8 @@ impl Daemon {
                                 match format {
                                     Format::Argb8888 | Format::Xrgb8888 =>
                                         slice.chunks(4).flat_map(|p| [p[2], p[1], p[0]]).collect(),
+                                    Format::Abgr8888 | Format::Xbgr8888 =>
+                                        slice.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect(),
                                     Format::Bgr888 => slice.to_vec(),
                                     _ => panic!("unknown format")
                                 }
@@ -191,36 +193,15 @@ impl Daemon {
                     self.paint()?
                 }
                 Some((id, preview_image)) = self.preview_resizer.recv() => {
-                    if !self.visible {
+                    let size = [preview_image.width() as usize, preview_image.height() as usize];
+                    if !self.visible || self.gui.item_preview_size(id) == Some(size) {
+                        self.pending_previews.remove(&id);
                         self.gui.update_item_preview(id, preview_image.buffer(), preview_image.width());
-                    }
-                }
-                result = self.geometry_worker.recv() => {
-                    let event = result.context("geometry worker has crashed")?;
-                    tracing::debug!("geometry worker event: {:?}", event);
-
-                    match event {
-                        GeometryWorkerEvent::ActiveWindow(window_id, geometry) => {
-                            let Some(active_window_id) = self.get_active_window_id() else {
-                                continue
-                            };
-
-                            if active_window_id != window_id {
-                                continue
-                            }
-
-                            if self.visible {
-                                continue
-                            }
-
-                            let (x, y, width, height) = geometry;
-
-                            if width <= 0 || height <= 0 {
-                                continue
-                            }
-
-                            let _ = self.wayland_client.capture_window_region(window_id, x, y, width, height, &self.wayland_client_q.handle());
+                        if self.visible {
+                            self.request_repaint()?;
                         }
+                    } else {
+                        self.pending_previews.insert(id, (preview_image.buffer().to_vec(), preview_image.width()));
                     }
                 }
                 result = self.ipc_listener.recv() => {
@@ -249,9 +230,19 @@ impl Daemon {
                 result = self.screenshot_timer.wait() => {
                     result.context("screenshot timer has unexpectedly crashed")?;
 
-                    let Some(active_window_id) = self.get_active_window_id() else { continue };
+                    if self.visible {
+                        continue;
+                    }
 
-                    self.geometry_worker.request_active_window_geometry(active_window_id)?;
+                    let qh = self.wayland_client_q.handle();
+                    if let Some(active_window_id) = self.get_active_window_id() {
+                        self.wayland_client.capture_toplevel(active_window_id, &qh);
+                    }
+                    for id in self.wayland_client.toplevel_ids() {
+                        if self.gui.item_preview_size(id).is_none() {
+                            self.wayland_client.capture_toplevel(id, &qh);
+                        }
+                    }
                 }
                 Some(event) = self.gui.recv() => {
                     match event {
@@ -259,6 +250,11 @@ impl Daemon {
                             if self.visible {
                                 self.update_visibility(false)?;
                                 self.wayland_client.activate_window(window_id);
+                            }
+                        }
+                        GuiEvent::Dismissed => {
+                            if self.visible {
+                                self.update_visibility(false)?;
                             }
                         }
                     }
@@ -315,10 +311,19 @@ impl Daemon {
                 self.width,
                 self.height,
             )?;
+
+            let qh = self.wayland_client_q.handle();
+            for id in self.wayland_client.toplevel_ids() {
+                self.wayland_client.capture_toplevel(id, &qh);
+            }
             tracing::trace!("SURFACES CREATED");
         } else {
             self.renderer.destroy_surface(&mut self.wayland_client)?;
             self.wayland_client.destroy_surfaces();
+
+            for (id, (pixels, width)) in self.pending_previews.drain() {
+                self.gui.update_item_preview(id, &pixels, width);
+            }
         }
 
         Ok(())

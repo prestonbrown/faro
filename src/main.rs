@@ -31,6 +31,11 @@ enum Commands {
         /// Modifier keys that need to be held for the window to be shown
         #[arg(long, value_enum, default_values_t = Daemon::DEFAULT_REQ_MODIFIER, value_delimiter = ',')]
         modifiers_held: Vec<Modifier>,
+
+        /// Stay open after the modifiers are released; pick with Enter or a
+        /// click, close with Escape
+        #[arg(long, conflicts_with = "modifiers_held")]
+        pinned: bool,
     },
 }
 
@@ -52,6 +57,7 @@ async fn main() {
             next,
             previous,
             modifiers_held,
+            pinned,
         } => {
             let direction = if *next {
                 Some(Direction::Next)
@@ -65,7 +71,11 @@ async fn main() {
 
             match AlttabwayIpc::send_command(IpcCommand::Show {
                 direction,
-                modifiers: modifiers_held.clone(),
+                modifiers: if *pinned {
+                    Vec::new()
+                } else {
+                    modifiers_held.clone()
+                },
             })
             .await
             {

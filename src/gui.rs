@@ -13,6 +13,7 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 pub enum GuiEvent {
     ItemClicked(u32),
+    Dismissed,
 }
 
 pub struct Gui {
@@ -119,6 +120,10 @@ impl Gui {
         self.state.get_selected_item_id()
     }
 
+    pub fn item_preview_size(&self, id: u32) -> Option<[usize; 2]> {
+        self.state.item_preview_size(id)
+    }
+
     pub fn calculate_preview_size(&self, current_size: (u32, u32)) -> (u32, u32) {
         self.state.calculate_preview_size(current_size)
     }
@@ -133,17 +138,26 @@ impl Gui {
 
     pub fn handle_events(&mut self, mut events: Vec<Event>) {
         for event in &mut events {
-            if let Event::Key {
-                key: egui::Key::Tab,
+            let Event::Key {
+                key,
                 pressed: true,
                 modifiers,
                 ..
             } = event
-            {
-                match modifiers.shift {
-                    true => self.state.select_previous_item(),
-                    false => self.state.select_next_item(),
+            else {
+                continue;
+            };
+            match key {
+                egui::Key::Tab if modifiers.shift => self.state.select_previous_item(),
+                egui::Key::Tab | egui::Key::ArrowRight => self.state.select_next_item(),
+                egui::Key::ArrowLeft => self.state.select_previous_item(),
+                egui::Key::Enter => {
+                    if let Some(id) = self.state.get_selected_item_id() {
+                        self.event_tx.send(GuiEvent::ItemClicked(id)).unwrap();
+                    }
                 }
+                egui::Key::Escape => self.event_tx.send(GuiEvent::Dismissed).unwrap(),
+                _ => (),
             }
         }
 

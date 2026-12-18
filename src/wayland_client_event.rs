@@ -97,7 +97,8 @@ impl WaylandClientEvent {
             Keysym::Left => egui::Key::ArrowLeft,
             Keysym::Right => egui::Key::ArrowRight,
             Keysym::Tab | Keysym::ISO_Left_Tab => egui::Key::Tab,
-            Keysym::Return => egui::Key::Enter,
+            Keysym::Return | Keysym::KP_Enter => egui::Key::Enter,
+            Keysym::Escape => egui::Key::Escape,
             _ => bail!("keyboard event not mapped"),
         };
 

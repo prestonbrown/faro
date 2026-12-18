@@ -20,16 +20,6 @@ use smithay_client_toolkit::{
                 wl_surface::WlSurface,
             },
         },
-        protocols_wlr::{
-            foreign_toplevel::v1::client::{
-                zwlr_foreign_toplevel_handle_v1::{self, ZwlrForeignToplevelHandleV1},
-                zwlr_foreign_toplevel_manager_v1::{self, ZwlrForeignToplevelManagerV1},
-            },
-            screencopy::v1::client::{
-                zwlr_screencopy_frame_v1::{self, ZwlrScreencopyFrameV1},
-                zwlr_screencopy_manager_v1::ZwlrScreencopyManagerV1,
-            },
-        },
     },
     registry::{ProvidesRegistryState, RegistryState},
     registry_handlers,
@@ -52,54 +42,72 @@ use smithay_client_toolkit::{
         slot::{Buffer, SlotPool},
     },
 };
+use cosmic_protocols::{
+    toplevel_info::v1::client::{
+        zcosmic_toplevel_handle_v1::{self, ZcosmicToplevelHandleV1},
+        zcosmic_toplevel_info_v1::{self, ZcosmicToplevelInfoV1},
+    },
+    toplevel_management::v1::client::zcosmic_toplevel_manager_v1::ZcosmicToplevelManagerV1,
+};
 use std::{collections::HashMap, ffi::c_void, ptr::NonNull};
+use wayland_protocols::ext::{
+    foreign_toplevel_list::v1::client::{
+        ext_foreign_toplevel_handle_v1::{self, ExtForeignToplevelHandleV1},
+        ext_foreign_toplevel_list_v1::{self, ExtForeignToplevelListV1},
+    },
+    image_capture_source::v1::client::{
+        ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1,
+        ext_image_capture_source_v1::ExtImageCaptureSourceV1,
+    },
+    image_copy_capture::v1::client::{
+        ext_image_copy_capture_frame_v1::{self, ExtImageCopyCaptureFrameV1},
+        ext_image_copy_capture_manager_v1::{self, ExtImageCopyCaptureManagerV1},
+        ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1},
+    },
+};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use tracing::{debug, warn};
+use tracing::debug;
 
 use crate::wayland_client_event::WaylandClientEvent;
 
-#[derive(Default, Debug)]
-pub struct ScreencopyFrameState {
-    id: u32,
+/// One in-flight capture of a single toplevel: source, session and (once the
+/// compositor has sent its buffer constraints) the frame being copied into.
+#[derive(Debug)]
+struct CaptureState {
+    source: ExtImageCaptureSourceV1,
+    session: ExtImageCopyCaptureSessionV1,
+    frame: Option<ExtImageCopyCaptureFrameV1>,
     width: i32,
     height: i32,
-    stride: i32,
     format: Option<Format>,
     buffer: Option<Buffer>,
 }
 
-impl ScreencopyFrameState {
-    fn new(id: u32) -> Self {
-        Self {
-            id,
-            ..Default::default()
+impl CaptureState {
+    fn destroy(self) {
+        if let Some(frame) = self.frame {
+            frame.destroy();
         }
+        self.session.destroy();
+        self.source.destroy();
     }
+}
 
-    fn set_buffer_details(
-        &mut self,
-        width: u32,
-        height: u32,
-        stride: u32,
-        format: impl Into<Format>,
-    ) -> anyhow::Result<()> {
-        self.width = width.try_into()?;
-        self.height = height.try_into()?;
-        self.stride = stride.try_into()?;
-        self.format = format.into().into();
-        Ok(())
+/// Lower is better. Every format here is 4 bytes per pixel.
+fn shm_format_rank(format: Format) -> Option<u8> {
+    match format {
+        Format::Argb8888 => Some(0),
+        Format::Xrgb8888 => Some(1),
+        Format::Abgr8888 => Some(2),
+        Format::Xbgr8888 => Some(3),
+        _ => None,
     }
+}
 
-    fn get_buffer_details(&self) -> Option<(i32, i32, i32, Format)> {
-        if let Some(format) = self.format
-            && self.width > 0
-            && self.height > 0
-        {
-            (self.width, self.height, self.stride, format).into()
-        } else {
-            None
-        }
-    }
+#[derive(Debug)]
+struct Toplevel {
+    ext: ExtForeignToplevelHandleV1,
+    cosmic: ZcosmicToplevelHandleV1,
 }
 
 #[derive(Debug)]
@@ -120,11 +128,15 @@ pub struct WaylandClient {
     surfaces: Option<Surfaces>,
     wl_tx: UnboundedSender<WaylandClientEvent>,
     modifiers: Modifiers,
-    toplevel_windows: Vec<ZwlrForeignToplevelHandleV1>,
     pool: SlotPool,
 
-    screencopy_manager: ZwlrScreencopyManagerV1,
-    screencopy_frames: HashMap<ZwlrScreencopyFrameV1, ScreencopyFrameState>,
+    toplevels: HashMap<u32, Toplevel>,
+    active_toplevel: Option<u32>,
+    toplevel_info: ZcosmicToplevelInfoV1,
+    toplevel_manager: ZcosmicToplevelManagerV1,
+    capture_source_manager: ExtForeignToplevelImageCaptureSourceManagerV1,
+    copy_capture_manager: ExtImageCopyCaptureManagerV1,
+    captures: HashMap<u32, CaptureState>,
 
     themed_pointer: Option<ThemedPointer>,
     current_cursor: Option<CursorIcon>,
@@ -155,12 +167,23 @@ impl WaylandClient {
 
         let seat_state = SeatState::new(&globals, &qh);
 
-        // Bind the foreign toplevel manager
-        let _toplevel_manager =
-            globals.bind::<ZwlrForeignToplevelManagerV1, _, _>(&qh, 3..=3, ())?;
-
-        // Bind screencopy manager
-        let screencopy_manager = globals.bind::<ZwlrScreencopyManagerV1, _, _>(&qh, 1..=3, ())?;
+        // zcosmic_toplevel_info v2+ hands out a cosmic handle per ext handle;
+        // it must be bound before the ext list starts announcing toplevels.
+        let toplevel_info = globals
+            .bind::<ZcosmicToplevelInfoV1, _, _>(&qh, 2..=3, ())
+            .context("compositor lacks zcosmic_toplevel_info_v1 >= 2 (is this COSMIC?)")?;
+        let toplevel_manager = globals
+            .bind::<ZcosmicToplevelManagerV1, _, _>(&qh, 1..=4, ())
+            .context("compositor lacks zcosmic_toplevel_manager_v1")?;
+        let _toplevel_list = globals
+            .bind::<ExtForeignToplevelListV1, _, _>(&qh, 1..=1, ())
+            .context("compositor lacks ext_foreign_toplevel_list_v1")?;
+        let capture_source_manager = globals
+            .bind::<ExtForeignToplevelImageCaptureSourceManagerV1, _, _>(&qh, 1..=1, ())
+            .context("compositor lacks ext_foreign_toplevel_image_capture_source_manager_v1")?;
+        let copy_capture_manager = globals
+            .bind::<ExtImageCopyCaptureManagerV1, _, _>(&qh, 1..=1, ())
+            .context("compositor lacks ext_image_copy_capture_manager_v1")?;
 
         // Bind shared memory
         let shm = Shm::bind(&globals, &qh)?;
@@ -181,10 +204,14 @@ impl WaylandClient {
             surfaces: None,
             wl_tx,
             modifiers: Default::default(),
-            toplevel_windows: Vec::new(),
-            screencopy_manager,
-            screencopy_frames: HashMap::new(),
             pool,
+            toplevels: HashMap::new(),
+            active_toplevel: None,
+            toplevel_info,
+            toplevel_manager,
+            capture_source_manager,
+            copy_capture_manager,
+            captures: HashMap::new(),
 
             themed_pointer: None,
             current_cursor: None,
@@ -235,8 +262,9 @@ impl WaylandClient {
             None,
         );
 
-        // Anchor to top and horizontally centered
-        layer_surface.set_anchor(Anchor::TOP | Anchor::LEFT | Anchor::RIGHT | Anchor::BOTTOM);
+        // No anchors: the compositor centers a surface of the requested size.
+        // Anchoring all four edges makes COSMIC stretch it over the whole output.
+        layer_surface.set_anchor(Anchor::empty());
         layer_surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         layer_surface.set_exclusive_zone(-1); // Don't reserve space
         layer_surface.set_size(width, height);
@@ -321,78 +349,60 @@ impl WaylandClient {
     }
 
     pub fn activate_window(&mut self, id: u32) {
-        let Some(window_handle) = self
-            .toplevel_windows
-            .iter()
-            .find(|window| window.id().protocol_id() == id)
-        else {
+        let Some(toplevel) = self.toplevels.get(&id) else {
             return;
         };
 
-        let seat_count = self.seat_state.seats().count();
-        tracing::debug!("activating window {}, seat count {}", id, seat_count);
+        tracing::debug!("activating window {}", id);
 
         if let Some(seat) = &self.seat_state.seats().next() {
-            window_handle.activate(seat);
+            self.toplevel_manager.activate(&toplevel.cosmic, seat);
         };
     }
 
-    pub fn capture_window_region(
-        &mut self,
-        id: u32,
-        x: i32,
-        y: i32,
-        width: i32,
-        height: i32,
-        queue_handle: &QueueHandle<Self>,
-    ) -> anyhow::Result<()> {
-        if width <= 0 || height <= 0 {
-            return Ok(());
+    pub fn toplevel_ids(&self) -> Vec<u32> {
+        self.toplevels.keys().copied().collect()
+    }
+
+    /// Starts a one-shot capture of a toplevel's own contents. Works for windows
+    /// that are covered, minimized or on another workspace. A capture already in
+    /// flight for the same window is left to finish.
+    pub fn capture_toplevel(&mut self, id: u32, queue_handle: &QueueHandle<Self>) {
+        if self.captures.contains_key(&id) {
+            return;
         }
-
-        // I think this function can be much nicer if we get window preview via
-        // ext_foreign_toplevel_image_capture_source_manager_v1
-
-        // TODO: stitch windows that are part of different monitors
-
-        // Find the output that contains the given coordinates based on logical_position
-        let output_with_coords = self.output_state.outputs().find_map(|output| {
-            let Some(info) = self.output_state.info(&output) else {
-                return None;
-            };
-            let (output_x, output_y) = info.logical_position.unwrap_or(info.location);
-            let (output_w, output_h) = info.logical_size.unwrap_or_default();
-
-            let relative_x = x - output_x;
-            let relative_y = y - output_y;
-
-            if (0..output_w).contains(&relative_x) && (0..output_h).contains(&relative_y) {
-                (output, relative_x, relative_y).into()
-            } else {
-                None
-            }
-        });
-
-        let Some((output, relative_x, relative_y)) = output_with_coords else {
-            debug!("no output contains coordinates ({}, {})", x, y);
-            return Ok(());
+        let Some(toplevel) = self.toplevels.get(&id) else {
+            return;
         };
 
-        let frame = self.screencopy_manager.capture_output_region(
-            0,
-            &output,
-            relative_x,
-            relative_y,
-            width,
-            height,
+        let source = self
+            .capture_source_manager
+            .create_source(&toplevel.ext, queue_handle, ());
+        let session = self.copy_capture_manager.create_session(
+            &source,
+            ext_image_copy_capture_manager_v1::Options::empty(),
             queue_handle,
-            (),
+            id,
         );
 
-        self.screencopy_frames
-            .insert(frame, ScreencopyFrameState::new(id));
+        self.captures.insert(
+            id,
+            CaptureState {
+                source,
+                session,
+                frame: None,
+                width: 0,
+                height: 0,
+                format: None,
+                buffer: None,
+            },
+        );
+    }
 
-        Ok(())
+    fn end_capture(&mut self, id: u32) {
+        if let Some(capture) = self.captures.remove(&id) {
+            capture.destroy();
+        }
     }
 
     pub fn get_monitor_width(&self) -> Option<u32> {
@@ -664,210 +674,259 @@ delegate_pointer!(WaylandClient);
 delegate_registry!(WaylandClient);
 delegate_shm!(WaylandClient);
 
-// Screencopy manager implementation
-impl Dispatch<ZwlrScreencopyManagerV1, ()> for WaylandClient {
+macro_rules! ignore_events {
+    ($($iface:ty),* $(,)?) => {$(
+        impl Dispatch<$iface, ()> for WaylandClient {
+            fn event(
+                _: &mut Self,
+                _: &$iface,
+                _: <$iface as Proxy>::Event,
+                _: &(),
+                _: &Connection,
+                _: &QueueHandle<Self>,
+            ) {
+            }
+        }
+    )*};
+}
+
+ignore_events!(
+    ZcosmicToplevelManagerV1,
+    ExtForeignToplevelImageCaptureSourceManagerV1,
+    ExtImageCaptureSourceV1,
+    ExtImageCopyCaptureManagerV1,
+);
+
+impl Dispatch<ZcosmicToplevelInfoV1, ()> for WaylandClient {
     fn event(
         _: &mut Self,
-        _: &ZwlrScreencopyManagerV1,
-        _: <ZwlrScreencopyManagerV1 as Proxy>::Event,
+        _: &ZcosmicToplevelInfoV1,
+        _: zcosmic_toplevel_info_v1::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
     }
+
+    // The deprecated v1 `toplevel` event is never sent at v2+, but its child
+    // object still needs a declared type.
+    client::event_created_child!(WaylandClient, ZcosmicToplevelInfoV1, [
+        zcosmic_toplevel_info_v1::EVT_TOPLEVEL_OPCODE => (ZcosmicToplevelHandleV1, 0)
+    ]);
 }
 
-// Screencopy frame implementation
-impl Dispatch<ZwlrScreencopyFrameV1, ()> for WaylandClient {
+impl Dispatch<ExtForeignToplevelListV1, ()> for WaylandClient {
     fn event(
         state: &mut Self,
-        frame: &ZwlrScreencopyFrameV1,
-        event: zwlr_screencopy_frame_v1::Event,
+        _: &ExtForeignToplevelListV1,
+        event: ext_foreign_toplevel_list_v1::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        use ext_foreign_toplevel_list_v1::Event;
+
+        match event {
+            Event::Toplevel { toplevel } => {
+                let id = toplevel.id().protocol_id();
+                let cosmic = state.toplevel_info.get_cosmic_toplevel(&toplevel, qh, id);
+                state.toplevels.insert(
+                    id,
+                    Toplevel {
+                        ext: toplevel,
+                        cosmic,
+                    },
+                );
+                state
+                    .wl_tx
+                    .send(WaylandClientEvent::TopLevelAdded(id))
+                    .unwrap();
+            }
+            Event::Finished => {
+                for (_, toplevel) in state.toplevels.drain() {
+                    toplevel.cosmic.destroy();
+                    toplevel.ext.destroy();
+                }
+            }
+            _ => (),
+        }
+    }
+
+    client::event_created_child!(WaylandClient, ExtForeignToplevelListV1, [
+        ext_foreign_toplevel_list_v1::EVT_TOPLEVEL_OPCODE => (ExtForeignToplevelHandleV1, ())
+    ]);
+}
+
+impl Dispatch<ExtForeignToplevelHandleV1, ()> for WaylandClient {
+    fn event(
+        state: &mut Self,
+        handle: &ExtForeignToplevelHandleV1,
+        event: ext_foreign_toplevel_handle_v1::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        use zwlr_screencopy_frame_v1::Event;
+        use ext_foreign_toplevel_handle_v1::Event;
 
-        let Some(frame_state) = state.screencopy_frames.get_mut(frame) else {
+        let id = handle.id().protocol_id();
+
+        let client_event = match event {
+            Event::Title { title } => WaylandClientEvent::TopLevelTitleUpdate(id, title),
+            Event::AppId { app_id } => WaylandClientEvent::TopLevelAppIdUpdate(id, app_id),
+            Event::Closed => {
+                state.end_capture(id);
+                if state.active_toplevel == Some(id) {
+                    state.active_toplevel = None;
+                }
+                if let Some(toplevel) = state.toplevels.remove(&id) {
+                    toplevel.cosmic.destroy();
+                    toplevel.ext.destroy();
+                }
+                WaylandClientEvent::TopLevelRemoved(id)
+            }
+            _ => return,
+        };
+
+        state.wl_tx.send(client_event).unwrap();
+    }
+}
+
+impl Dispatch<ZcosmicToplevelHandleV1, u32> for WaylandClient {
+    fn event(
+        state: &mut Self,
+        _: &ZcosmicToplevelHandleV1,
+        event: zcosmic_toplevel_handle_v1::Event,
+        id: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let zcosmic_toplevel_handle_v1::Event::State { state: window_state } = event else {
             return;
         };
 
+        let activated = zcosmic_toplevel_handle_v1::State::Activated as u32;
+        let is_active = window_state
+            .chunks_exact(4)
+            .any(|bytes| u32::from_ne_bytes(bytes.try_into().unwrap()) == activated);
+
+        // State is re-sent on every change (maximize, workspace...); only a change
+        // of which window is active counts as an activation.
+        if is_active && state.active_toplevel != Some(*id) {
+            state.active_toplevel = Some(*id);
+            state
+                .wl_tx
+                .send(WaylandClientEvent::TopLevelActivated(*id))
+                .unwrap();
+        }
+    }
+}
+
+impl Dispatch<ExtImageCopyCaptureSessionV1, u32> for WaylandClient {
+    fn event(
+        state: &mut Self,
+        session: &ExtImageCopyCaptureSessionV1,
+        event: ext_image_copy_capture_session_v1::Event,
+        id: &u32,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        use ext_image_copy_capture_session_v1::Event;
+
+        let id = *id;
+        let Some(capture) = state.captures.get_mut(&id) else {
+            return;
+        };
+        if capture.session != *session {
+            return;
+        }
+
         match event {
-            Event::Buffer {
-                format,
-                width,
-                height,
-                stride,
+            Event::BufferSize { width, height } => {
+                capture.width = width as i32;
+                capture.height = height as i32;
+            }
+            Event::ShmFormat {
+                format: WEnum::Value(format),
             } => {
-                tracing::debug!(
-                    "Screencopy buffer format: {:?}, size: {}x{}, stride: {}",
-                    format,
-                    width,
-                    height,
-                    stride
-                );
-
-                let WEnum::Value(format) = format else { return };
-
-                match format {
-                    Format::Argb8888 | Format::Xrgb8888 | Format::Bgr888 => (),
-                    _ => return,
-                };
-
-                let _ = frame_state.set_buffer_details(width, height, stride, format);
-            }
-            Event::BufferDone => {
-                let Some((width, height, stride, format)) = frame_state.get_buffer_details() else {
-                    state.screencopy_frames.remove(frame);
+                let Some(rank) = shm_format_rank(format) else {
                     return;
                 };
-
-                tracing::debug!("widthxheight (stride) {}x{} ({})", width, height, stride);
-
-                let Ok((buffer, _)) = state.pool.create_buffer(width, height, stride, format)
-                else {
-                    tracing::error!("could not create buffer from pool!");
-                    state.screencopy_frames.remove(frame);
-                    return;
-                };
-
-                frame.copy(buffer.wl_buffer());
-                frame_state.buffer = buffer.into();
-            }
-            Event::Flags { flags } => {
-                use zwlr_screencopy_frame_v1::Flags;
-
-                match flags {
-                    WEnum::Value(flags) => {
-                        if flags.contains(Flags::YInvert) {
-                            warn!("TODO: Handle screencopy YInvert");
-                        }
-                    }
-                    WEnum::Unknown(flag) => warn!("Unknown screencopy flag: {}", flag),
-                };
-            }
-            Event::Ready { .. } => {
-                tracing::debug!(
-                    "ready buffer {:?}",
-                    &frame_state
-                        .buffer
-                        .as_ref()
-                        .unwrap()
-                        .canvas(&mut state.pool)
-                        .context("missing")
-                        .unwrap()[0..4]
-                );
-
-                if let Some(ScreencopyFrameState {
-                    id,
-                    buffer: Some(buffer),
-                    format: Some(format),
-                    ..
-                }) = state.screencopy_frames.remove(frame)
+                if capture
+                    .format
+                    .and_then(shm_format_rank)
+                    .is_none_or(|current| rank < current)
                 {
+                    capture.format = Some(format);
+                }
+            }
+            Event::Done => {
+                if capture.frame.is_some() {
+                    return;
+                }
+                let (width, height) = (capture.width, capture.height);
+                let Some(format) = capture.format.filter(|_| width > 0 && height > 0) else {
+                    debug!("capture {}: no usable shm format or size", id);
+                    state.end_capture(id);
+                    return;
+                };
+
+                let Ok((buffer, _)) = state.pool.create_buffer(width, height, width * 4, format)
+                else {
+                    tracing::error!("could not create capture buffer from pool");
+                    state.end_capture(id);
+                    return;
+                };
+
+                let capture = state.captures.get_mut(&id).unwrap();
+                let frame = capture.session.create_frame(qh, id);
+                frame.attach_buffer(buffer.wl_buffer());
+                frame.damage_buffer(0, 0, width, height);
+                frame.capture();
+                capture.frame = Some(frame);
+                capture.buffer = Some(buffer);
+            }
+            Event::Stopped => state.end_capture(id),
+            _ => (),
+        }
+    }
+}
+
+impl Dispatch<ExtImageCopyCaptureFrameV1, u32> for WaylandClient {
+    fn event(
+        state: &mut Self,
+        frame: &ExtImageCopyCaptureFrameV1,
+        event: ext_image_copy_capture_frame_v1::Event,
+        id: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use ext_image_copy_capture_frame_v1::Event;
+
+        let id = *id;
+        if state
+            .captures
+            .get(&id)
+            .is_none_or(|capture| capture.frame.as_ref() != Some(frame))
+        {
+            return;
+        }
+
+        match event {
+            Event::Ready => {
+                let mut capture = state.captures.remove(&id).unwrap();
+                if let (Some(buffer), Some(format)) = (capture.buffer.take(), capture.format) {
                     state
                         .wl_tx
                         .send(WaylandClientEvent::ScreencopyDone(id, buffer, format))
                         .unwrap();
                 }
-                frame.destroy();
+                capture.destroy();
             }
-            Event::Failed => {
-                tracing::warn!("Screencopy failed");
-                state.screencopy_frames.remove(frame);
+            Event::Failed { reason } => {
+                debug!("capture {} failed: {:?}", id, reason);
+                state.end_capture(id);
             }
-
-            // currently unused because we never call frame.copy_with_damage
-            Event::Damage { .. } => {}
-
-            // LinuxDmabuf is a possible perf enhancement that can be explored in the future
-            Event::LinuxDmabuf { .. } => {}
-            _ => unimplemented!(),
+            _ => (),
         }
-    }
-}
-
-// Foreign toplevel manager implementation
-impl Dispatch<ZwlrForeignToplevelManagerV1, ()> for WaylandClient {
-    fn event(
-        state: &mut Self,
-        _: &ZwlrForeignToplevelManagerV1,
-        event: zwlr_foreign_toplevel_manager_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        use zwlr_foreign_toplevel_manager_v1::Event;
-
-        match event {
-            Event::Toplevel { toplevel } => {
-                state
-                    .wl_tx
-                    .send(WaylandClientEvent::TopLevelAdded(
-                        toplevel.id().protocol_id(),
-                    ))
-                    .unwrap();
-                state.toplevel_windows.push(toplevel);
-            }
-            Event::Finished => {
-                state.toplevel_windows.clear();
-            }
-            _ => unimplemented!(),
-        }
-    }
-
-    client::event_created_child!(WaylandClient, ZwlrForeignToplevelManagerV1, [
-        zwlr_foreign_toplevel_manager_v1::EVT_TOPLEVEL_OPCODE => (ZwlrForeignToplevelHandleV1, ())
-    ]);
-}
-
-// Foreign toplevel handle implementation
-impl Dispatch<ZwlrForeignToplevelHandleV1, ()> for WaylandClient {
-    fn event(
-        state: &mut Self,
-        handle: &ZwlrForeignToplevelHandleV1,
-        event: zwlr_foreign_toplevel_handle_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        use zwlr_foreign_toplevel_handle_v1::Event;
-
-        let id = handle.id().protocol_id();
-
-        let client_event = match event {
-            Event::Title { title } => WaylandClientEvent::TopLevelTitleUpdate(id, title).into(),
-            Event::AppId { app_id } => WaylandClientEvent::TopLevelAppIdUpdate(id, app_id).into(),
-            Event::Closed => WaylandClientEvent::TopLevelRemoved(id).into(),
-            Event::State {
-                state: window_state,
-            } => {
-                let activated = zwlr_foreign_toplevel_handle_v1::State::Activated as u8;
-
-                if window_state.contains(&activated) {
-                    WaylandClientEvent::TopLevelActivated(id).into()
-                } else {
-                    None
-                }
-            }
-
-            // this set of events have all been processed
-            Event::Done => None,
-
-            // windows have changed monitors
-            Event::OutputEnter { .. } => None,
-            Event::OutputLeave { .. } => None,
-
-            // when the parent of the toplevel changes(?)
-            Event::Parent { .. } => None,
-            _ => unimplemented!(),
-        };
-
-        let Some(client_event) = client_event else {
-            return;
-        };
-
-        state.wl_tx.send(client_event).unwrap();
     }
 }

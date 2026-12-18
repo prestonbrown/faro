@@ -226,6 +226,14 @@ impl GuiState {
             self.needs_repaint = true;
         });
     }
+    /// Size of the preview currently shown for an item, if it has one.
+    pub fn item_preview_size(&self, id: u32) -> Option<[usize; 2]> {
+        self.items
+            .iter()
+            .find(|item| item.id == id)
+            .and_then(|item| item.preview.as_ref().map(|(_, size)| *size))
+    }
+
     pub fn calculate_preview_size(&self, original_size: (u32, u32)) -> (u32, u32) {
         let (original_width, original_height) = original_size;
         let preview_height = self.layout_params.preview_height;

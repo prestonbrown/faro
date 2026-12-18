@@ -21,7 +21,7 @@ use faro::{
 use cosmic::ApplicationExt as _;
 use model::{AppChoice, NumField, PinOp, Store, WidthUnit};
 
-const APP_ID: &str = "io.github.prestonbrown.FaroSettings";
+const APP_ID: &str = "io.github.prestonbrown.Faro";
 const ICON_SIZE: u16 = 28;
 /// How often the file is checked for edits made elsewhere.
 const FILE_POLL: Duration = Duration::from_secs(1);

@@ -1,8 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Faro Settings
-Comment=Settings for the Faro window switcher
-Exec=faro-settings
-Icon=io.github.prestonbrown.Faro
-Terminal=false
-NoDisplay=true

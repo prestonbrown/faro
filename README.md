@@ -111,7 +111,7 @@ You can also click a window to switch to it. In the grid layout, the × on a thu
 | `faro daemon` | Runs Faro. Started at login; binds Alt+Tab on its first run |
 | `faro show` | Opens the switcher. Needs the daemon running |
 | `faro hide` | Closes the switcher without switching |
-| `faro settings` | Opens the settings window |
+| `faro`, `faro settings` | Opens the settings window, starting the daemon if it isn't running |
 | `faro bind` | Binds Alt+Tab and starts Faro at login |
 | `faro unbind` | Gives Alt+Tab back to COSMIC and stops starting at login |
 
@@ -124,10 +124,10 @@ Options for `faro show`:
 
 ## Settings
 
-A settings window edits the config file. Open it with `faro settings` or the gear in the switcher's toolbar.
+Open Faro from the app launcher to change its settings. The gear in the switcher's toolbar and `faro` in a terminal open the same window.
 
 - Changes apply immediately; there is no Apply button.
-- It covers the layout, maximum width, blur, pinned apps, sizes, the Alt+Tab binding and the render backend.
+- It covers the layout, maximum width, show delay, blur, pinned apps, sizes, the Alt+Tab binding and the render backend.
 - "Reset to defaults" removes the keys Faro owns and keeps the rest of the file.
 - "Show switcher" opens the switcher so you can see a change.
 

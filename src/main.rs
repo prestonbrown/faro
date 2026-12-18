@@ -8,8 +8,10 @@ use clap::{ArgGroup, Parser, Subcommand};
 #[command(version, about, long_about = None)]
 #[command(propagate_version = true)]
 struct Cli {
+    /// With no command, opens Faro's settings window, starting the daemon
+    /// first if it is not running.
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
@@ -63,7 +65,11 @@ async fn main() {
 
     // You can check for the existence of subcommands, and if found use their
     // matches just as you would the top level cmd
-    match &cli.command {
+    let Some(command) = &cli.command else {
+        open_settings().await;
+        return;
+    };
+    match command {
         Commands::Daemon => {
             tracing::debug!("requesting daemon start");
             if let Err(err) = Daemon::start().await {
@@ -82,12 +88,7 @@ async fn main() {
                 }
             }
         }
-        Commands::Settings => {
-            if let Err(err) = faro::launch::spawn_settings(None) {
-                eprintln!("faro settings: {err:#}");
-                std::process::exit(1);
-            }
-        }
+        Commands::Settings => open_settings().await,
         Commands::Unbind => {
             if let Err(err) = faro::setup::uninstall() {
                 eprintln!("faro unbind: {err:#}");
@@ -136,5 +137,21 @@ async fn main() {
                 }
             }
         }
+    }
+}
+
+/// Opens the settings window, starting the daemon first if it does not
+/// answer. A launcher's `XDG_ACTIVATION_TOKEN` is passed on so the window
+/// takes focus.
+async fn open_settings() {
+    if FaroIpc::send_command(IpcCommand::Ping).await.is_err()
+        && let Err(err) = faro::launch::spawn_program("faro", &["daemon"])
+    {
+        eprintln!("faro: could not start the daemon: {err:#}");
+    }
+    let token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
+    if let Err(err) = faro::launch::spawn_settings(token.as_deref()) {
+        eprintln!("faro settings: {err:#}");
+        std::process::exit(1);
     }
 }

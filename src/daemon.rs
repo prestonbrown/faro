@@ -66,7 +66,7 @@ pub struct Daemon {
 }
 
 /// App id the settings window runs under; the focus token names it.
-const SETTINGS_APP_ID: &str = "io.github.prestonbrown.FaroSettings";
+const SETTINGS_APP_ID: &str = "io.github.prestonbrown.Faro";
 
 /// When a freshly requested switcher should appear. A switcher kept open by
 /// held modifiers waits `show_delay_ms`, so a quick tap never shows it;

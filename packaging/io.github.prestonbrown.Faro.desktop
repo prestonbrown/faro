@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Faro
+Comment=Alt+Tab window switcher with live previews
+Exec=faro
+Icon=io.github.prestonbrown.Faro
+Terminal=false
+Categories=Settings;DesktopSettings;
+Keywords=alt-tab;switcher;windows;
+OnlyShowIn=COSMIC;
+StartupNotify=true

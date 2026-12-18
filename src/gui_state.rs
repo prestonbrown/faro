@@ -290,7 +290,7 @@ pub mod metrics {
     pub const CAPTION_HEIGHT: f32 = 44.0;
     pub const LIST_WIDTH: f32 = 760.0;
     pub const LIST_ROW: f32 = 48.0;
-    pub const LIST_MAX_ROWS: usize = 12;
+    pub const LIST_MAX_ROWS: usize = 16;
     pub const LIST_ICON: f32 = 28.0;
     pub const STAGE_HEIGHT: f32 = 420.0;
     pub const STAGE_MIN_WIDTH: f32 = 900.0;

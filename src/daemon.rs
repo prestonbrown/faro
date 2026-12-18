@@ -252,6 +252,9 @@ impl Daemon {
                                 self.wayland_client.activate_window(window_id);
                             }
                         }
+                        GuiEvent::CloseClicked(window_id) => {
+                            self.wayland_client.close_window(window_id);
+                        }
                         GuiEvent::Dismissed => {
                             if self.visible {
                                 self.update_visibility(false)?;
@@ -310,6 +313,7 @@ impl Daemon {
                 &self.wayland_client_q.handle(),
                 self.width,
                 self.height,
+                self.gui.blur().then(|| self.gui.corner_radius()),
             )?;
 
             let qh = self.wayland_client_q.handle();

@@ -4,62 +4,33 @@ use std::{
 };
 
 use anyhow::Context;
-use egui::{Color32, hex_color};
 use notify::Watcher;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 use wgpu::Backends;
 
-#[derive(Deserialize, Debug, Clone, Copy)]
-#[serde(try_from = "String")]
-pub struct ColorConfig(Color32);
-
-impl Into<Color32> for ColorConfig {
-    fn into(self) -> Color32 {
-        self.0
-    }
-}
-
-impl Serialize for ColorConfig {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        let [r, g, b, a] = self.0.to_array();
-        let hex = format!("#{:02x}{:02x}{:02x}{:02x}", r, g, b, a);
-        serializer.serialize_str(&hex)
-    }
-}
-
-impl TryFrom<String> for ColorConfig {
-    type Error = String;
-
-    fn try_from(s: String) -> Result<Self, Self::Error> {
-        match Color32::from_hex(&s) {
-            Ok(color) => Ok(ColorConfig(color)),
-            Err(err) => Err(format!("{:?}", err)),
-        }
-    }
-}
-
+/// Colors come from the COSMIC theme (accent, light/dark); these are sizes.
 #[derive(Debug, Serialize, Deserialize, Clone, Copy)]
 #[serde(default)]
 pub struct WindowConfig {
     pub padding: u32,
     pub border_radius: f32,
-    pub background: ColorConfig,
     pub gap: [u32; 2],
+    /// If 1-100, the maximum width as a percentage of the monitor's width.
+    /// If > 100, an absolute maximum in px.
     pub max_width: u32,
+    /// Blur what is behind the switcher (needs compositor support).
+    pub blur: bool,
 }
 
 impl Default for WindowConfig {
     fn default() -> Self {
         Self {
-            padding: 10,
-            border_radius: 6.0,
-            background: ColorConfig(hex_color!("#222222ee")),
-            gap: [10, 10],
+            padding: 18,
+            border_radius: 14.0,
+            gap: [14, 14],
             max_width: 50,
+            blur: true,
         }
     }
 }
@@ -68,43 +39,24 @@ impl Default for WindowConfig {
 #[serde(default)]
 pub struct ItemConfig {
     pub padding: u32,
-
     pub border_radius: f32,
     pub border_width: u32,
-    pub border_color: ColorConfig,
-    pub hover_border_color: ColorConfig,
-    pub active_border_color: ColorConfig,
-
-    pub background: ColorConfig,
-    pub hover_background: ColorConfig,
-    pub active_background: ColorConfig,
-
     pub icon_size: u32,
-    pub text_color: ColorConfig,
-    pub gap: [u32; 2],
+    pub thumbnail_height: u32,
 }
 
 impl Default for ItemConfig {
     fn default() -> Self {
         Self {
-            padding: 7,
-
-            border_radius: 6.0,
+            padding: 8,
+            border_radius: 10.0,
             border_width: 2,
-            border_color: ColorConfig(hex_color!("#eeeeee00")),
-            hover_border_color: ColorConfig(hex_color!("#6f6f6f77")),
-            active_border_color: ColorConfig(hex_color!("#ccccccff")),
-
-            background: ColorConfig(hex_color!("#11111100")),
-            hover_background: ColorConfig(hex_color!("#11111144")),
-            active_background: ColorConfig(hex_color!("#11111144")),
-
-            icon_size: 18,
-            text_color: ColorConfig(hex_color!("#bbbbbb")),
-            gap: [7, 5],
+            icon_size: 20,
+            thumbnail_height: 130,
         }
     }
 }
+
 #[derive(Debug, Serialize, Deserialize, Clone, Copy)]
 pub enum RenderBackend {
     Default,
@@ -129,7 +81,7 @@ impl Into<Backends> for RenderBackend {
     }
 }
 
-/// ```
+/// ```text
 /// +----------------------------------------------------+
 /// | Window                                             |
 /// |   +--------------------+  +--------------------+   |

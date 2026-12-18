@@ -3,7 +3,7 @@ use raw_window_handle::{
     RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle,
 };
 use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
+    compositor::{CompositorHandler, CompositorState, Region},
     delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
     delegate_registry, delegate_seat, delegate_shm,
     output::{OutputHandler, OutputState},
@@ -51,6 +51,10 @@ use cosmic_protocols::{
 };
 use std::{collections::HashMap, ffi::c_void, ptr::NonNull};
 use wayland_protocols::ext::{
+    background_effect::v1::client::{
+        ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1,
+        ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
+    },
     foreign_toplevel_list::v1::client::{
         ext_foreign_toplevel_handle_v1::{self, ExtForeignToplevelHandleV1},
         ext_foreign_toplevel_list_v1::{self, ExtForeignToplevelListV1},
@@ -114,6 +118,15 @@ struct Toplevel {
 pub struct Surfaces {
     pub layer_surface: LayerSurface,
     pub wl_surface: WlSurface,
+    blur: Option<ExtBackgroundEffectSurfaceV1>,
+}
+
+impl Drop for Surfaces {
+    fn drop(&mut self) {
+        if let Some(blur) = self.blur.take() {
+            blur.destroy();
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -137,6 +150,7 @@ pub struct WaylandClient {
     capture_source_manager: ExtForeignToplevelImageCaptureSourceManagerV1,
     copy_capture_manager: ExtImageCopyCaptureManagerV1,
     captures: HashMap<u32, CaptureState>,
+    background_effect_manager: Option<ExtBackgroundEffectManagerV1>,
 
     themed_pointer: Option<ThemedPointer>,
     current_cursor: Option<CursorIcon>,
@@ -181,6 +195,9 @@ impl WaylandClient {
         let capture_source_manager = globals
             .bind::<ExtForeignToplevelImageCaptureSourceManagerV1, _, _>(&qh, 1..=1, ())
             .context("compositor lacks ext_foreign_toplevel_image_capture_source_manager_v1")?;
+        let background_effect_manager = globals
+            .bind::<ExtBackgroundEffectManagerV1, _, _>(&qh, 1..=1, ())
+            .ok();
         let copy_capture_manager = globals
             .bind::<ExtImageCopyCaptureManagerV1, _, _>(&qh, 1..=1, ())
             .context("compositor lacks ext_image_copy_capture_manager_v1")?;
@@ -212,6 +229,7 @@ impl WaylandClient {
             capture_source_manager,
             copy_capture_manager,
             captures: HashMap::new(),
+            background_effect_manager,
 
             themed_pointer: None,
             current_cursor: None,
@@ -251,6 +269,7 @@ impl WaylandClient {
         queue_handle: &QueueHandle<Self>,
         width: u32,
         height: u32,
+        blur_corner_radius: Option<f32>,
     ) -> anyhow::Result<()> {
         let wl_surface = self.compositor_state.create_surface(queue_handle);
 
@@ -271,9 +290,23 @@ impl WaylandClient {
         layer_surface.set_margin(0, 0, 0, 0);
         layer_surface.commit();
 
+        let blur = match (&self.background_effect_manager, blur_corner_radius) {
+            (Some(manager), Some(radius)) => {
+                let effect = manager.get_background_effect(&wl_surface, queue_handle, ());
+                let region = Region::new(&self.compositor_state)?;
+                add_rounded_rect(&region, width as i32, height as i32, radius);
+                effect.set_blur_region(Some(region.wl_region()));
+                Some(effect)
+            }
+            _ => None,
+        };
+
+        layer_surface.commit();
+
         let surfaces = Surfaces {
             wl_surface,
             layer_surface,
+            blur,
         };
 
         self.surfaces = Some(surfaces);
@@ -358,6 +391,12 @@ impl WaylandClient {
         if let Some(seat) = &self.seat_state.seats().next() {
             self.toplevel_manager.activate(&toplevel.cosmic, seat);
         };
+    }
+
+    pub fn close_window(&mut self, id: u32) {
+        if let Some(toplevel) = self.toplevels.get(&id) {
+            self.toplevel_manager.close(&toplevel.cosmic);
+        }
     }
 
     pub fn toplevel_ids(&self) -> Vec<u32> {
@@ -691,6 +730,8 @@ macro_rules! ignore_events {
 }
 
 ignore_events!(
+    ExtBackgroundEffectManagerV1,
+    ExtBackgroundEffectSurfaceV1,
     ZcosmicToplevelManagerV1,
     ExtForeignToplevelImageCaptureSourceManagerV1,
     ExtImageCaptureSourceV1,
@@ -928,5 +969,18 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, u32> for WaylandClient {
             }
             _ => (),
         }
+    }
+}
+
+/// Covers a rounded rectangle with horizontal strips, so the blur doesn't
+/// show past the panel's rounded corners.
+fn add_rounded_rect(region: &Region, width: i32, height: i32, radius: f32) {
+    let r = (radius.round() as i32).clamp(0, width.min(height) / 2);
+    region.add(0, r, width, height - 2 * r);
+    for row in 0..r {
+        let dy = r as f32 - row as f32 - 0.5;
+        let inset = r - ((r * r) as f32 - dy * dy).max(0.0).sqrt().round() as i32;
+        region.add(inset, row, width - 2 * inset, 1);
+        region.add(inset, height - 1 - row, width - 2 * inset, 1);
     }
 }

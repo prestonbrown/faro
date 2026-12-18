@@ -33,3 +33,4 @@ egui_software_backend = { version = "0.0.3", default-features = false, features 
 lazy_static = "1.5.0"
 rust-ini = "0.21.3"
 image = "0.25.9"
+resvg = "0.45.1"

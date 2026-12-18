@@ -5,6 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use anyhow::Context;
 use image::{DynamicImage, ImageReader};
 use ini::Ini;
 use lazy_static::lazy_static;
@@ -12,154 +13,165 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 pub struct IconHelper;
 
+struct DesktopEntry {
+    stem: String,
+    wm_class: Option<String>,
+    exec_stem: Option<String>,
+    icon: Option<String>,
+}
+
 lazy_static! {
-    static ref ICON_DIRS: Vec<PathBuf> = {
-        let mut dirs: Vec<PathBuf> = IconHelper::ICON_SYSTEM_DIRS
-            .iter()
-            .map(|dir| PathBuf::from(dir))
-            .collect();
-
-        if let Ok(home_dir) = env::var("HOME") {
-            for user_dir in IconHelper::ICON_USER_DIRS {
-                dirs.push(Path::new(&home_dir).join(user_dir));
-            }
+    /// `$XDG_DATA_HOME` then `$XDG_DATA_DIRS`, which covers flatpak and snap exports.
+    static ref DATA_DIRS: Vec<PathBuf> = {
+        let home = env::var("HOME").ok().map(PathBuf::from);
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        match env::var_os("XDG_DATA_HOME") {
+            Some(dir) => dirs.push(PathBuf::from(dir)),
+            None => dirs.extend(home.as_ref().map(|h| h.join(".local/share"))),
         }
-
+        let system = env::var("XDG_DATA_DIRS")
+            .unwrap_or_else(|_| "/usr/local/share:/usr/share".to_owned());
+        dirs.extend(system.split(':').filter(|d| !d.is_empty()).map(PathBuf::from));
         dirs
     };
-    static ref DESKTOP_DIRS: Vec<PathBuf> = {
-        let mut dirs: Vec<PathBuf> = IconHelper::DESKTOP_SYSTEM_DIRS
-            .iter()
-            .map(|dir| PathBuf::from(dir))
-            .collect();
 
-        if let Ok(home_dir) = env::var("HOME") {
-            for user_dir in IconHelper::DESKTOP_USER_DIRS {
-                dirs.push(Path::new(&home_dir).join(user_dir));
-            }
+    static ref ICON_BASE_DIRS: Vec<PathBuf> = {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        if let Ok(home) = env::var("HOME") {
+            dirs.push(Path::new(&home).join(".icons"));
         }
-
+        dirs.extend(DATA_DIRS.iter().map(|dir| dir.join("icons")));
         dirs
     };
+
+    static ref DESKTOP_ENTRIES: Vec<DesktopEntry> = IconHelper::load_desktop_entries();
 }
 
 impl IconHelper {
-    const ICON_SYSTEM_DIRS: [&str; 3] = [
-        "/usr/share/icons/hicolor/256x256/apps",
-        "/usr/share/icons/hicolor/48x48/apps",
-        "/usr/share/pixmaps",
+    /// Themes searched in order; COSMIC's own first, hicolor as the spec's fallback.
+    const THEMES: [&str; 4] = ["Cosmic", "Pop", "Adwaita", "hicolor"];
+    const SIZES: [&str; 9] = [
+        "scalable", "256x256", "512x512", "192x192", "128x128", "96x96", "64x64", "48x48", "32x32",
     ];
-    const ICON_USER_DIRS: [&str; 2] = [".local/share/icons", ".icons"];
+    const RENDER_SIZE: u32 = 128;
 
-    const DESKTOP_SYSTEM_DIRS: [&str; 1] = ["/usr/share/applications"];
-    const DESKTOP_USER_DIRS: [&str; 1] = [".local/share/applications"];
-
-    fn find_icon_file(file_name: &str) -> Option<PathBuf> {
-        for icon_dir in ICON_DIRS.iter() {
-            let path = icon_dir.join(file_name);
-            if path.exists() {
-                return Some(path);
-            }
-        }
-
-        None
-    }
-
-    fn get_desktop_files() -> Vec<PathBuf> {
-        let mut paths = vec![];
-
-        for desktop_dir in DESKTOP_DIRS.iter() {
-            let Ok(dir_iter) = fs::read_dir(desktop_dir) else {
+    fn load_desktop_entries() -> Vec<DesktopEntry> {
+        let mut entries = Vec::new();
+        for dir in DATA_DIRS.iter() {
+            let Ok(dir_iter) = fs::read_dir(dir.join("applications")) else {
                 continue;
             };
-            for entry in dir_iter {
-                let Ok(entry) = entry else { continue };
-
-                let path = entry.path();
-                if path.is_file() && path.extension() == Some(OsStr::new("desktop")) {
-                    paths.push(path);
+            for path in dir_iter.flatten().map(|entry| entry.path()) {
+                if path.extension() != Some(OsStr::new("desktop")) {
+                    continue;
                 }
+                let (Some(stem), Ok(ini)) = (
+                    path.file_stem().and_then(OsStr::to_str),
+                    Ini::load_from_file(&path),
+                ) else {
+                    continue;
+                };
+                let Some(section) = ini.section(Some("Desktop Entry")) else {
+                    continue;
+                };
+                entries.push(DesktopEntry {
+                    stem: stem.to_owned(),
+                    wm_class: section.get("StartupWMClass").map(str::to_owned),
+                    exec_stem: section.get("Exec").and_then(Self::exec_stem),
+                    icon: section.get("Icon").map(|icon| icon.trim().to_owned()),
+                });
             }
         }
-
-        paths
+        entries
     }
 
-    fn get_icon_for_app_id(app_id: &str) -> Option<DynamicImage> {
-        for desktop_file in Self::get_desktop_files() {
-            let Ok(ini) = Ini::load_from_file(&desktop_file) else {
-                continue;
-            };
-
-            let file_stem_matches = desktop_file
-                .file_stem()
-                .and_then(OsStr::to_str)
-                .is_some_and(|stem| stem == app_id);
-
-            let exec_matches = ini
-                .section(Some("Desktop Entry"))
-                .and_then(|section| section.get("Exec"))
-                .is_some_and(|exec| Self::exec_matches_app_id(exec, app_id));
-
-            if !file_stem_matches && !exec_matches {
-                continue;
-            }
-
-            if let Some(icon_path) = ini
-                .section(Some("Desktop Entry"))
-                .and_then(|section| section.get("Icon"))
-                .and_then(|icon_value| Self::resolve_icon_path(icon_value))
-            {
-                if let Ok(icon) = Self::read_image(icon_path) {
-                    return icon.into();
-                }
-            }
-        }
-
-        None
-    }
-
-    fn read_image(path: PathBuf) -> anyhow::Result<DynamicImage> {
-        Ok(ImageReader::open(path)?.decode()?)
-    }
-
-    fn exec_matches_app_id(exec: &str, app_id: &str) -> bool {
-        let Some(token) = exec.split_whitespace().next() else {
-            return false;
-        };
-
-        let token = token.trim_matches('"');
-        if token == app_id {
-            return true;
-        }
-
+    fn exec_stem(exec: &str) -> Option<String> {
+        let token = exec.split_whitespace().next()?.trim_matches('"');
         Path::new(token)
             .file_stem()
             .and_then(OsStr::to_str)
-            .is_some_and(|stem| stem == app_id)
+            .map(str::to_owned)
+    }
+
+    /// The icon name or path a window's app id maps to, via its desktop entry.
+    fn icon_name_for_app_id(app_id: &str) -> Option<String> {
+        let matches = |candidate: &str| candidate.eq_ignore_ascii_case(app_id);
+        let rules: [&dyn Fn(&DesktopEntry) -> bool; 4] = [
+            &|e| matches(&e.stem),
+            &|e| e.wm_class.as_deref().is_some_and(matches),
+            &|e| e.stem.rsplit('.').next().is_some_and(matches),
+            &|e| e.exec_stem.as_deref().is_some_and(matches),
+        ];
+        rules.iter().find_map(|rule| {
+            DESKTOP_ENTRIES
+                .iter()
+                .find(|entry| rule(entry))
+                .and_then(|entry| entry.icon.clone())
+        })
+    }
+
+    fn find_themed_icon(name: &str) -> Option<PathBuf> {
+        for base in ICON_BASE_DIRS.iter() {
+            for theme in Self::THEMES {
+                for size in Self::SIZES {
+                    for ext in ["svg", "png"] {
+                        let path = base.join(theme).join(size).join("apps").join(format!("{name}.{ext}"));
+                        if path.is_file() {
+                            return Some(path);
+                        }
+                    }
+                }
+            }
+        }
+        DATA_DIRS.iter().find_map(|dir| {
+            ["png", "svg", "xpm"]
+                .iter()
+                .map(|ext| dir.join("pixmaps").join(format!("{name}.{ext}")))
+                .find(|path| path.is_file())
+        })
     }
 
     fn resolve_icon_path(icon_value: &str) -> Option<PathBuf> {
-        let icon_value = icon_value.trim();
-        if icon_value.is_empty() {
-            return None;
-        }
-
         let icon_path = Path::new(icon_value);
-        if icon_path.is_absolute() && icon_path.exists() {
-            return Some(icon_path.to_path_buf());
+        if icon_path.is_absolute() {
+            return icon_path.is_file().then(|| icon_path.to_path_buf());
         }
+        Self::find_themed_icon(icon_value)
+    }
 
-        if icon_path.extension().is_some() {
-            return Self::find_icon_file(icon_value);
+    fn read_image(path: &Path) -> anyhow::Result<DynamicImage> {
+        if path.extension() != Some(OsStr::new("svg")) {
+            return Ok(ImageReader::open(path)?.decode()?);
         }
+        let tree = resvg::usvg::Tree::from_data(&fs::read(path)?, &Default::default())?;
+        let size = Self::RENDER_SIZE;
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(size, size).context("pixmap")?;
+        let scale = size as f32 / tree.size().width().max(tree.size().height());
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::from_scale(scale, scale),
+            &mut pixmap.as_mut(),
+        );
+        // tiny-skia stores premultiplied alpha; image wants straight alpha.
+        let rgba = pixmap
+            .pixels()
+            .iter()
+            .flat_map(|p| {
+                let c = p.demultiply();
+                [c.red(), c.green(), c.blue(), c.alpha()]
+            })
+            .collect();
+        let buffer = image::RgbaImage::from_raw(size, size, rgba).context("svg buffer")?;
+        Ok(DynamicImage::ImageRgba8(buffer))
+    }
 
-        let file_name = format!("{}.png", icon_value);
-        if let Some(path) = Self::find_icon_file(&file_name) {
-            return Some(path);
-        }
-
-        None
+    fn get_icon_for_app_id(app_id: &str) -> Option<DynamicImage> {
+        let candidates = Self::icon_name_for_app_id(app_id)
+            .into_iter()
+            .chain([app_id.to_owned(), app_id.to_lowercase()]);
+        candidates
+            .filter_map(|name| Self::resolve_icon_path(&name))
+            .find_map(|path| Self::read_image(&path).ok())
     }
 }
 

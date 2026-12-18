@@ -92,6 +92,7 @@ impl WaylandClientEvent {
         let modifiers = Self::to_egui_modifier(modifiers);
 
         let key = match key_event.keysym {
+            Keysym::BackSpace => egui::Key::Backspace,
             Keysym::Up => egui::Key::ArrowUp,
             Keysym::Down => egui::Key::ArrowDown,
             Keysym::Left => egui::Key::ArrowLeft,
@@ -99,7 +100,13 @@ impl WaylandClientEvent {
             Keysym::Tab | Keysym::ISO_Left_Tab => egui::Key::Tab,
             Keysym::Return | Keysym::KP_Enter => egui::Key::Enter,
             Keysym::Escape => egui::Key::Escape,
-            _ => bail!("keyboard event not mapped"),
+            _ => {
+                let text = key_event.utf8.filter(|t| pressed && !t.chars().any(char::is_control));
+                match text {
+                    Some(text) if !text.is_empty() => return Ok(Self::Egui(vec![egui::Event::Text(text)])),
+                    _ => bail!("keyboard event not mapped"),
+                }
+            }
         };
 
         let event = egui::Event::Key {

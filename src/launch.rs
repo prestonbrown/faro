@@ -80,9 +80,17 @@ fn on_path(program: &str) -> bool {
 /// Starts `command` detached from Faro: its own process group, no standard
 /// streams, and `/` as the working directory unless the command has one.
 /// The child is reaped when it exits, so it never lingers as a zombie.
+///
+/// A launcher's activation token in Faro's own environment is spent once
+/// Faro has used it, so the child gets one only when `command` sets it.
 pub fn spawn_detached(command: &mut Command) -> std::io::Result<()> {
     if command.get_current_dir().is_none() {
         command.current_dir("/");
+    }
+    for var in ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"] {
+        if !command.get_envs().any(|(key, _)| key == var) {
+            command.env_remove(var);
+        }
     }
     let mut child = command
         .stdin(Stdio::null())
@@ -617,5 +625,41 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(token, "tok-123");
+    }
+
+    #[test]
+    fn a_token_faro_was_launched_with_does_not_reach_programs_it_starts() {
+        let dir = std::env::temp_dir().join(format!("faro-stale-token-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("env");
+        let script = format!(
+            "printf '%s|%s' \"${{XDG_ACTIVATION_TOKEN-unset}}\" \"${{DESKTOP_STARTUP_ID-unset}}\" > '{}'",
+            out.display()
+        );
+
+        // SAFETY: no other test reads or writes these two variables in this
+        // process, and std's own environment readers hold its env lock.
+        unsafe {
+            std::env::set_var("XDG_ACTIVATION_TOKEN", "spent-launcher-token");
+            std::env::set_var("DESKTOP_STARTUP_ID", "spent-startup-id");
+        }
+        let spawned = spawn_with_env(Path::new("/bin/sh"), &["-c", &script], None);
+        unsafe {
+            std::env::remove_var("XDG_ACTIVATION_TOKEN");
+            std::env::remove_var("DESKTOP_STARTUP_ID");
+        }
+        spawned.unwrap();
+
+        let mut seen = String::new();
+        for _ in 0..200 {
+            seen = std::fs::read_to_string(&out).unwrap_or_default();
+            if !seen.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(seen, "unset|unset");
     }
 }

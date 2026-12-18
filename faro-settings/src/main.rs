@@ -459,7 +459,19 @@ impl App {
         );
         settings::section()
             .title("Advanced")
-            .add(settings::item("Render backend", backend))
+            .add(
+                settings::item_row(vec![
+                    widget::column::with_children(vec![
+                        widget::text::body("Render backend").into(),
+                        widget::text::caption("Takes effect the next time Faro starts").into(),
+                    ])
+                    .width(Length::Fill)
+                    .into(),
+                    backend.into(),
+                ])
+                .spacing(12)
+                .align_y(Alignment::Center),
+            )
             .add(settings::item(
                 "Reset to defaults",
                 widget::button::destructive("Reset").on_press(Message::Reset),

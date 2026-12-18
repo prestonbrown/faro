@@ -3,7 +3,6 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use anyhow::bail;
 use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
 use smithay_client_toolkit::shm::slot::Buffer;
 use tokio::sync::mpsc::UnboundedSender;
@@ -384,7 +383,6 @@ impl SoftwareRenderer {
     }
 }
 
-// TODO: There's a bug with alpha on re-render. Investigate.
 impl Renderer for SoftwareRenderer {
     fn init_surface(
         &mut self,
@@ -410,8 +408,10 @@ impl Renderer for SoftwareRenderer {
 
     fn render(&mut self, wayland_client: &mut WaylandClient, gui: &mut Gui) -> anyhow::Result<()> {
         tracing::trace!("render requested!!");
+        // A paint queued just before the switcher hid arrives after its buffer is gone.
         let Some(buffer) = &mut self.buffer else {
-            bail!("missing buffer????");
+            tracing::debug!("Render called but no buffer");
+            return Ok(());
         };
 
         let (width, height) = (buffer.stride() / 4, buffer.height());

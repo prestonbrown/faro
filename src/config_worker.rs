@@ -121,9 +121,9 @@ pub struct ConfigHandle {
 impl ConfigHandle {
     fn get_config_dir() -> Option<PathBuf> {
         if let Ok(config_path) = env::var("XDG_CONFIG_HOME") {
-            PathBuf::from(format!("{}/alttabway", config_path)).into()
+            PathBuf::from(format!("{}/faro", config_path)).into()
         } else if let Ok(home_path) = env::var("HOME") {
-            PathBuf::from(format!("{}/.config/alttabway", home_path)).into()
+            PathBuf::from(format!("{}/.config/faro", home_path)).into()
         } else {
             return None;
         }
@@ -132,7 +132,7 @@ impl ConfigHandle {
     fn get_existing_config() -> anyhow::Result<(Config, PathBuf)> {
         let config_dir = Self::get_config_dir().context("Config file location could not be determined (requires XDG_CONFIG_HOME or HOME env variable to be set)")?;
 
-        let config_file = Path::new(&config_dir).join("alttabway.toml");
+        let config_file = Path::new(&config_dir).join("faro.toml");
 
         if !config_file.exists() {
             let _ = fs::create_dir_all(config_dir);

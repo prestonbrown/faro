@@ -84,14 +84,14 @@ pub enum IpcCommandResponse {
     Error(String),
 }
 
-pub struct AlttabwayIpc {}
+pub struct FaroIpc {}
 
-impl AlttabwayIpc {
+impl FaroIpc {
     #[instrument]
     fn get_socket_path() -> Result<PathBuf> {
         let xdg_runtime_dir = env::var("XDG_RUNTIME_DIR")?;
 
-        let mut socket_dir_path = PathBuf::from(format!("{}/alttabway", xdg_runtime_dir));
+        let mut socket_dir_path = PathBuf::from(format!("{}/faro", xdg_runtime_dir));
 
         // create directory if it does not exist
         let _ = fs::create_dir(&socket_dir_path);
@@ -113,7 +113,7 @@ impl AlttabwayIpc {
                     IpcCommandResponse::Success
                 } else {
                     IpcCommandResponse::Error(
-                        "Unrecognized IPC command. Try reloading the alttabway daemon?".into(),
+                        "Unrecognized IPC command. Try reloading the faro daemon?".into(),
                     )
                 };
 

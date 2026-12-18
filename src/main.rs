@@ -1,6 +1,6 @@
-use alttabway::{
+use faro::{
     daemon::Daemon,
-    ipc::{AlttabwayIpc, Direction, IpcCommand, Modifier, Style},
+    ipc::{FaroIpc, Direction, IpcCommand, Modifier, Style},
 };
 use clap::{ArgGroup, Parser, Subcommand};
 
@@ -14,7 +14,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Start the alttabway daemon
+    /// Start the faro daemon
     Daemon,
 
     /// Show the alt-tab window (requires daemon to be running)
@@ -61,8 +61,8 @@ async fn main() {
             }
         }
         Commands::Hide => {
-            if let Err(err) = AlttabwayIpc::send_command(IpcCommand::Hide).await {
-                tracing::warn!("Please check if the alttabway daemon is running. Error: {}", err);
+            if let Err(err) = FaroIpc::send_command(IpcCommand::Hide).await {
+                tracing::warn!("Please check if the faro daemon is running. Error: {}", err);
             }
         }
         Commands::Show {
@@ -82,7 +82,7 @@ async fn main() {
 
             tracing::debug!("Modifiers required to be held: {:?}", modifiers_held);
 
-            match AlttabwayIpc::send_command(IpcCommand::Show {
+            match FaroIpc::send_command(IpcCommand::Show {
                 direction,
                 modifiers: if *pinned {
                     Vec::new()
@@ -95,7 +95,7 @@ async fn main() {
             {
                 Ok(response) => tracing::info!("{:?}", response),
                 Err(err) => tracing::warn!(
-                    "Please check if the alttabway daemon is running. Error: {}",
+                    "Please check if the faro daemon is running. Error: {}",
                     err
                 ),
             }

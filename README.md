@@ -1,130 +1,132 @@
-# alttabway
+# Faro
 
-> **This fork (branch `cosmic`)** runs on the COSMIC desktop: live per-window
-> thumbnails through `ext-image-copy-capture`, the COSMIC accent color and
-> fonts, background blur, crisp rendering at fractional scales, search as you
-> type, and six layouts:
->
-> | style | what it shows |
-> |---|---|
-> | `grid` | live thumbnails in rows, number badges, close button |
-> | `icons` | large icons with two-line titles |
-> | `strip` | one row of icons, the selection's title underneath |
-> | `list` | icon, title and when each window was last used |
-> | `carousel` | 3D cover flow, the selection facing you, with reflections |
-> | `fan` | windows dealt like a hand of cards; sibling windows of the selected app are outlined and each card says how long ago it was used |
->
-> Pick one with `style = "fan"` in `~/.config/alttabway/alttabway.toml`, per
-> hotkey with `alttabway show --next --style carousel`, or from the buttons at
-> the top right of the switcher (the choice is saved). Keys: Tab / arrows move,
-> 1-9 jump, typing filters, Enter picks, Escape closes. `show --pinned` keeps
-> the switcher open after the modifier is released.
->
-> COSMIC setup: run `alttabway daemon` at login and point the window switcher
-> actions in `~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions`
-> at `alttabway show --next` / `--previous`.
+A window switcher for the [COSMIC](https://system76.com/cosmic) desktop that deals your windows to you like cards. Hold Alt, flick through live previews, and let go on the one you want.
 
-[![GitHub](https://img.shields.io/badge/github-radiantly%2Falttabway-8da0cb?logo=github)](https://github.com/radiantly/alttabway) [![Crates.io](https://img.shields.io/crates/v/alttabway)](https://crates.io/crates/alttabway)
+Named for the faro shuffle, the perfect riffle that interleaves a deck card by card.
 
-Finally, an alt-tab window switcher with actual window previews. Currently supported compositors: Hyprland, Sway.
+## Features
 
-![Preview](https://cdn.jsdelivr.net/gh/radiantly/alttabway/.github/preview.webp)
+- **Live previews** of every window, on every workspace
+- **Six layouts.** Switch between them with the buttons in the switcher's top right corner, or set one in the config file:
 
-## Usage
+  | style | what it shows |
+  |---|---|
+  | `grid` | live thumbnails in rows, with number badges and a close button |
+  | `icons` | large icons with two-line titles |
+  | `strip` | one row of icons, with the selected window's title underneath |
+  | `list` | icon, title, and when each window was last used |
+  | `carousel` | 3D cover flow with the selected window facing you |
+  | `fan` | windows dealt like a hand of cards; the selected app's other windows are outlined, and each card says how long ago you used it |
 
-You will need [cargo](https://doc.rust-lang.org/stable/cargo/getting-started/installation.html) installed.
+- **Search as you type** to filter windows by title or app
+- **Matches your desktop:** COSMIC accent color, light or dark theme, system font, background blur
+- **Sharp at any scale,** including fractional scales like 125%
+- **GPU rendering** (Vulkan or GL), falling back to software rendering when no GPU is usable
+- **Smooth motion:** the selection slides, the carousel and fan turn, and the switcher fades in
+
+## Install
+
+### Debian, Ubuntu, Pop!_OS
+
+Download the `.deb` from the [latest release](https://github.com/prestonbrown/faro/releases/latest), then:
 
 ```sh
-cargo install alttabway
+sudo apt install ./faro_*_amd64.deb
 ```
 
-alttabway is now installed! Follow compositor specific instructions to start the daemon and bind the hotkey.
+### Any distribution
 
-- #### Hyprland
+Download `faro-x86_64-linux.tar.gz` from the [latest release](https://github.com/prestonbrown/faro/releases/latest) and put `faro` somewhere on your `PATH`, such as `~/.local/bin`.
 
-  Add the following lines to your `~/.config/hypr/hyprland.conf`
+### From source
 
-  ```ini
-  exec-once = alttabway daemon &
-  binde = ALT, Tab, exec, alttabway show --next
-  binde = ALT SHIFT, Tab, exec, alttabway show --previous
+```sh
+sudo apt install libwayland-dev libxkbcommon-dev   # Debian/Ubuntu names
+cargo install --locked --git https://github.com/prestonbrown/faro
+```
 
-  # Optional - set this if you have blur enabled on Hyprland
-  layerrule = blur on, ignore_alpha 0, match:namespace ^alttabway$
-  ```
+## Set up on COSMIC
 
-- #### Sway
+1. **Start Faro at login.** Create `~/.config/autostart/faro.desktop`:
 
-  Add the following lines to your `~/.config/sway/config`
+   ```ini
+   [Desktop Entry]
+   Type=Application
+   Name=Faro
+   Exec=faro daemon
+   NoDisplay=true
+   ```
 
-  ```
-  exec alttabway daemon
-  bindsym Mod1+Tab exec alttabway show --next
-  bindsym Mod1+Shift+Tab exec alttabway show --previous
-  ```
+   Then start it once for this session: `faro daemon &`
+
+2. **Point Alt+Tab at Faro.** Add these two lines to `~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions`. Create the file if it doesn't exist; it is a list in braces:
+
+   ```ron
+   {
+       WindowSwitcher: "faro show --next",
+       WindowSwitcherPrevious: "faro show --previous",
+   }
+   ```
+
+   If `faro` isn't on the session's `PATH`, use its full path (for example `/usr/bin/faro` or `/home/you/.local/bin/faro`).
+
+To go back to the built-in switcher, delete the two lines.
+
+## Use
+
+| key | action |
+|---|---|
+| Tab / Shift+Tab, arrows | move the selection |
+| 1–9 | jump to a window |
+| type | filter by title or app |
+| Enter, or release Alt | switch to the selected window |
+| Escape | close without switching |
+
+Clicking a window switches to it, and the × on a grid card closes that window.
+
+`faro show --pinned` opens the switcher without needing Alt held, which is handy for a launcher button. `faro show --style fan` opens it in a given layout just once.
 
 ## Configuration
 
-When running `alttabway daemon`, it will create a configuration file in `~/.config/alttabway/alttabway.toml` with all the default configuration values if it doesn't exist. Here you can configure the colors and styles of the created window.
+Faro reads `~/.config/faro/faro.toml`:
 
 ```toml
-# Set the render backend. Options: Default, Vulkan, Gl, Software
-render_backend = "Software"
+# grid, icons, strip, list, carousel or fan
+style = "grid"
+
+# Default uses the GPU and falls back to Software; Vulkan, Gl or Software force one
+render_backend = "Default"
 
 [window]
-padding = 10          # Outer padding around all items (px)
-border_radius = 6.0   # Corner radius of the window (px)
-background = "#222222ee"
-gap = [10, 10]        # Horizontal and vertical gap between items (px)
-max_width = 50        # If 1-100, the maximum width is the percentage of the total available width. If > 100, this is absolute maximum value in px
+padding = 18
+border_radius = 14
+gap = [14, 14]
+max_width = 50        # 1-100: percent of the screen width; above 100: pixels
+blur = true           # blur what's behind the switcher
 
 [item]
-padding = 7           # Inner padding within each item (px)
-border_radius = 6.0   # Corner radius of each item (px)
-border_width = 2      # Border thickness (px)
-border_color = "#eeeeee00"
-hover_border_color = "#6f6f6f77"
-active_border_color = "#ccccccff"
-background = "#11111100"
-hover_background = "#11111144"
-active_background = "#11111144"
-icon_size = 18        # App icon size (px)
-text_color = "#bbbbbb"
-gap = [7, 5]          # Horizontal and vertical gap inside the item (px)
+padding = 8
+border_radius = 10
+border_width = 2
+icon_size = 20
+thumbnail_height = 130
 ```
 
-## FAQ
+Colors come from your COSMIC theme.
 
-#### The window preview is sometimes missing. Why?
+## Requirements
 
-alttabway uses wlr-screencopy-unstable-v1 to generate a preview of your active window. Sometimes, it is unable to generate this preview if you open a window and navigate away from it too quickly.
+- COSMIC (Epoch 1 or later). Faro uses COSMIC's window list and window-capture protocols (`ext-foreign-toplevel-list`, `zcosmic-toplevel-info`/`-management`, `ext-image-copy-capture`) and `wlr-layer-shell`.
+- `libxkbcommon` and `libwayland-client`. A Vulkan or GL driver is optional.
 
-#### Sometimes there's a delay between holding the alt-tab hotkey and the window showing up
+Other Wayland desktops are not supported yet.
 
-Window preview resizing runs on the main thread and needs to move to a background thread. Should be fixed soon.
+## Troubleshooting
 
-#### Can I use a different hotkey combination?
+- **Nothing shows on Alt+Tab.** Check that `faro daemon` is running (`pgrep -a faro`) and that the shortcut uses a path the session can find.
+- **The switcher doesn't appear, or draws blank.** Set `render_backend = "Software"` in the config file.
+- **See what it's doing:** `RUST_LOG=faro=debug faro daemon`.
 
-You can use a different modifier key by specifying it via the `--modifiers-held` flag. Example Hyprland configuration:
+## Credits and license
 
-```ini
-# Activate using Ctrl+Super+Tab
-binde = CTRL SUPER, Tab, exec, alttabway show --next --modifiers-held ctrl,super
-binde = CTRL SUPER SHIFT, Tab, exec, alttabway show --previous --modifiers-held ctrl,super
-```
-
-#### Please support $COMPOSITOR
-
-alttabway currently supports Hyprland and Sway. Open an issue if you'd like support for your compositor. Typically the compositor should implement the following protocols.
-
-- wlr-foreign-toplevel-management-unstable-v1 for the list of top level windows and to activate one
-- wlr-screencopy-unstable-v1 to take a capture of a region on screen.
-  - Window positions/dimensions are required as well, typically via ipc.
-
-#### The alttabway window doesn't show up
-
-Try setting `render_backend` to `Vulkan`, `Gl` or `Software` in the configuration.
-
-#### Compile fails with "try setting PKG_CONFIG_PATH to the directory containing wayland-client.pc/xkbcommon.pc"
-
-Some required dependencies are missing. On debian based distros, run `apt install libwayland-dev libxkbcommon-dev`
+Faro started as a port of [alttabway](https://github.com/radiantly/alttabway) by radiantly, a switcher for Hyprland and Sway, and keeps its LGPL-3.0 license. See [LICENSE](LICENSE).

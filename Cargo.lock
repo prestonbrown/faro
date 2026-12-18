@@ -54,38 +54,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
-name = "alttabway"
-version = "0.4.5"
-dependencies = [
- "anyhow",
- "clap",
- "cosmic-protocols",
- "egui",
- "egui-wgpu",
- "egui_software_backend",
- "fast_image_resize",
- "futures-util",
- "image",
- "lazy_static",
- "notify",
- "raw-window-handle",
- "resvg",
- "rkyv",
- "rust-ini",
- "serde",
- "serde_json",
- "smithay-client-toolkit",
- "tokio",
- "tokio-util",
- "toml",
- "tracing",
- "tracing-subscriber",
- "wayland-backend",
- "wayland-protocols",
- "wgpu",
-]
-
-[[package]]
 name = "android_system_properties"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -822,6 +790,38 @@ dependencies = [
  "rayon-core",
  "smallvec",
  "zune-inflate",
+]
+
+[[package]]
+name = "faro"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "cosmic-protocols",
+ "egui",
+ "egui-wgpu",
+ "egui_software_backend",
+ "fast_image_resize",
+ "futures-util",
+ "image",
+ "lazy_static",
+ "notify",
+ "raw-window-handle",
+ "resvg",
+ "rkyv",
+ "rust-ini",
+ "serde",
+ "serde_json",
+ "smithay-client-toolkit",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+ "wayland-backend",
+ "wayland-protocols",
+ "wgpu",
 ]
 
 [[package]]

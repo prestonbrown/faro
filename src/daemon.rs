@@ -12,7 +12,7 @@ use crate::{
     config_worker::{ConfigEvent, ConfigHandle, RenderBackend},
     gui::{Gui, GuiEvent},
     image_resizer::ImageResizer,
-    ipc::{AlttabwayIpc, Direction, IpcCommand, Modifier},
+    ipc::{FaroIpc, Direction, IpcCommand, Modifier},
     renderer::{Renderer, SoftwareRenderer, WgpuRenderer},
     timer::Timer,
     wayland_client::WaylandClient,
@@ -59,7 +59,7 @@ impl Daemon {
 
     pub async fn start() -> anyhow::Result<()> {
         // IPC Listener makes sure that this is the only instance running
-        let ipc_listener = AlttabwayIpc::start_server().await?;
+        let ipc_listener = FaroIpc::start_server().await?;
         let config_handle = ConfigHandle::new();
 
         let (wayland_client, wayland_client_q, wayland_client_rx) = WaylandClient::init()?;

@@ -34,6 +34,7 @@ lazy_static = "1.5.0"
 rust-ini = "0.21.3"
 image = "0.25.9"
 resvg = "0.45.1"
+toml_edit = "0.25.22"
 
 [profile.release]
 strip = true

@@ -69,6 +69,13 @@ use wayland_protocols::ext::{
         ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1},
     },
 };
+use wayland_protocols::wp::{
+    fractional_scale::v1::client::{
+        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+        wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+    },
+    viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tracing::debug;
 
@@ -119,10 +126,18 @@ pub struct Surfaces {
     pub layer_surface: LayerSurface,
     pub wl_surface: WlSurface,
     blur: Option<ExtBackgroundEffectSurfaceV1>,
+    viewport: Option<WpViewport>,
+    fractional_scale: Option<WpFractionalScaleV1>,
 }
 
 impl Drop for Surfaces {
     fn drop(&mut self) {
+        if let Some(viewport) = self.viewport.take() {
+            viewport.destroy();
+        }
+        if let Some(fractional_scale) = self.fractional_scale.take() {
+            fractional_scale.destroy();
+        }
         if let Some(blur) = self.blur.take() {
             blur.destroy();
         }
@@ -151,6 +166,9 @@ pub struct WaylandClient {
     copy_capture_manager: ExtImageCopyCaptureManagerV1,
     captures: HashMap<u32, CaptureState>,
     background_effect_manager: Option<ExtBackgroundEffectManagerV1>,
+    /// Fractional scaling needs both globals; without either the surface stays at scale 1.
+    fractional_scale_manager: Option<WpFractionalScaleManagerV1>,
+    viewporter: Option<WpViewporter>,
 
     themed_pointer: Option<ThemedPointer>,
     current_cursor: Option<CursorIcon>,
@@ -198,6 +216,10 @@ impl WaylandClient {
         let background_effect_manager = globals
             .bind::<ExtBackgroundEffectManagerV1, _, _>(&qh, 1..=1, ())
             .ok();
+        let fractional_scale_manager = globals
+            .bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, ())
+            .ok();
+        let viewporter = globals.bind::<WpViewporter, _, _>(&qh, 1..=1, ()).ok();
         let copy_capture_manager = globals
             .bind::<ExtImageCopyCaptureManagerV1, _, _>(&qh, 1..=1, ())
             .context("compositor lacks ext_image_copy_capture_manager_v1")?;
@@ -230,6 +252,8 @@ impl WaylandClient {
             copy_capture_manager,
             captures: HashMap::new(),
             background_effect_manager,
+            fractional_scale_manager,
+            viewporter,
 
             themed_pointer: None,
             current_cursor: None,
@@ -301,17 +325,44 @@ impl WaylandClient {
             _ => None,
         };
 
+        // The buffer is rendered at the preferred fractional scale; the viewport
+        // maps it onto the logical surface size.
+        let (viewport, fractional_scale) =
+            match (&self.viewporter, &self.fractional_scale_manager) {
+                (Some(viewporter), Some(manager)) => {
+                    let viewport = viewporter.get_viewport(&wl_surface, queue_handle, ());
+                    viewport.set_destination(width as i32, height as i32);
+                    let fractional =
+                        manager.get_fractional_scale(&wl_surface, queue_handle, ());
+                    (Some(viewport), Some(fractional))
+                }
+                _ => (None, None),
+            };
+
         layer_surface.commit();
 
         let surfaces = Surfaces {
             wl_surface,
             layer_surface,
             blur,
+            viewport,
+            fractional_scale,
         };
 
         self.surfaces = Some(surfaces);
 
         Ok(())
+    }
+
+    /// Logical size the compositor sees; the buffer may be larger by the scale.
+    pub fn set_logical_size(&mut self, width: u32, height: u32) {
+        if let Some(Surfaces {
+            viewport: Some(viewport),
+            ..
+        }) = &self.surfaces
+        {
+            viewport.set_destination(width as i32, height as i32);
+        }
     }
 
     pub fn create_buffer(&mut self, width: i32, height: i32) -> anyhow::Result<Buffer> {
@@ -730,6 +781,9 @@ macro_rules! ignore_events {
 }
 
 ignore_events!(
+    WpFractionalScaleManagerV1,
+    WpViewporter,
+    WpViewport,
     ExtBackgroundEffectManagerV1,
     ExtBackgroundEffectSurfaceV1,
     ZcosmicToplevelManagerV1,
@@ -982,5 +1036,24 @@ fn add_rounded_rect(region: &Region, width: i32, height: i32, radius: f32) {
         let inset = r - ((r * r) as f32 - dy * dy).max(0.0).sqrt().round() as i32;
         region.add(inset, row, width - 2 * inset, 1);
         region.add(inset, height - 1 - row, width - 2 * inset, 1);
+    }
+}
+
+impl Dispatch<WpFractionalScaleV1, ()> for WaylandClient {
+    fn event(
+        state: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let wp_fractional_scale_v1::Event::PreferredScale { scale } = event else {
+            return;
+        };
+        // The protocol sends the scale as a numerator over 120.
+        let scale = scale as f32 / 120.0;
+        debug!("preferred fractional scale {scale}");
+        let _ = state.wl_tx.send(WaylandClientEvent::ScaleChanged(scale));
     }
 }

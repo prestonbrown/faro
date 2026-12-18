@@ -17,12 +17,21 @@ use crate::{
     wayland_client::{RawHandles, WaylandClient},
 };
 
+/// Buffer size in pixels for a logical size at a fractional scale.
+fn physical_size(width: u32, height: u32, scale: f32) -> (u32, u32) {
+    (
+        (width as f32 * scale).round().max(1.0) as u32,
+        (height as f32 * scale).round().max(1.0) as u32,
+    )
+}
+
 pub trait Renderer {
     fn init_surface(
         &mut self,
         wayland_client: &mut WaylandClient,
         width: u32,
         height: u32,
+        scale: f32,
         request_paint: UnboundedSender<()>,
     ) -> anyhow::Result<()>;
     fn destroy_surface(&mut self, wayland_client: &mut WaylandClient) -> anyhow::Result<()>;
@@ -45,6 +54,7 @@ pub struct WgpuRenderer {
     state: Arc<WgpuState>,
     maybe_surface: Arc<Mutex<Option<WgpuSurface>>>,
     egui_renderer: Option<egui_wgpu::Renderer>,
+    scale: f32,
 }
 
 impl WgpuRenderer {
@@ -96,6 +106,7 @@ impl WgpuRenderer {
             state: Arc::new(state),
             maybe_surface: Arc::new(Mutex::new(None)),
             egui_renderer: None,
+            scale: 1.0,
         };
 
         tracing::info!("wgpu initialized successfully");
@@ -159,8 +170,12 @@ impl Renderer for WgpuRenderer {
         wayland_client: &mut WaylandClient,
         width: u32,
         height: u32,
+        scale: f32,
         request_paint: UnboundedSender<()>,
     ) -> anyhow::Result<()> {
+        let (width, height) = physical_size(width, height, scale);
+        tracing::debug!("wgpu surface {width}x{height} px at scale {scale}");
+        self.scale = scale;
         let raw_handles = wayland_client.get_raw_handles()?;
 
         let state = self.state.clone();
@@ -218,10 +233,14 @@ impl Renderer for WgpuRenderer {
 
         let screen_descriptor = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [width, height],
-            pixels_per_point: 1.0,
+            pixels_per_point: self.scale,
         };
 
-        let (textures_delta, clipped_primitives) = gui.get_output(width as f32, height as f32);
+        let (textures_delta, clipped_primitives) = gui.get_output(
+            width as f32 / self.scale,
+            height as f32 / self.scale,
+            self.scale,
+        );
 
         tracing::trace!("Updating textures");
 
@@ -297,6 +316,7 @@ impl Renderer for WgpuRenderer {
 
 pub struct SoftwareRenderer {
     buffer: Option<Buffer>,
+    scale: f32,
     sw_render: EguiSoftwareRender,
 }
 
@@ -306,6 +326,7 @@ impl SoftwareRenderer {
 
         Self {
             buffer: None,
+            scale: 1.0,
             sw_render,
         }
     }
@@ -318,9 +339,12 @@ impl Renderer for SoftwareRenderer {
         wayland_client: &mut WaylandClient,
         width: u32,
         height: u32,
+        scale: f32,
         request_paint: UnboundedSender<()>,
     ) -> anyhow::Result<()> {
-        tracing::debug!("creating buffer");
+        let (width, height) = physical_size(width, height, scale);
+        tracing::debug!("creating {width}x{height} px buffer at scale {scale}");
+        self.scale = scale;
         self.buffer = wayland_client
             .create_buffer(width as i32, height as i32)?
             .into();
@@ -341,7 +365,11 @@ impl Renderer for SoftwareRenderer {
         };
 
         let (width, height) = (buffer.stride() / 4, buffer.height());
-        let (textures_delta, clipped_primitives) = gui.get_output(width as f32, height as f32);
+        let (textures_delta, clipped_primitives) = gui.get_output(
+            width as f32 / self.scale,
+            height as f32 / self.scale,
+            self.scale,
+        );
 
         wayland_client.get_buffer_mut(buffer, |pixels| {
             // Transparency is not handled correctly if we do not reset the buffer
@@ -351,7 +379,12 @@ impl Renderer for SoftwareRenderer {
             let mut buffer_ref = BufferMutRef::new(pixelbuf, width as usize, height as usize);
 
             self.sw_render
-                .render(&mut buffer_ref, &clipped_primitives, &textures_delta, 1.0);
+                .render(
+                &mut buffer_ref,
+                &clipped_primitives,
+                &textures_delta,
+                self.scale,
+            );
         });
 
         wayland_client.update_surface_buffer(buffer);

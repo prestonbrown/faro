@@ -5,7 +5,6 @@ use egui::{ColorImage, Pos2, Rect, TextureHandle, TextureOptions, Vec2};
 use crate::{
     config_worker::{Config, MaxWidth},
     ipc::Style,
-    theme::Palette,
 };
 
 /// Thumbnails are kept at this height and scaled down when drawn, so every
@@ -294,7 +293,6 @@ pub struct LayoutParams {
     min_window_width: u32,
     pub preview_corner_radius: f32,
     pub default_style: Style,
-    pub palette: Palette,
 }
 
 impl LayoutParams {
@@ -311,7 +309,6 @@ impl LayoutParams {
         self.icon_size = config.item.icon_size;
         self.thumbnail_height = config.item.thumbnail_height;
         self.default_style = config.style;
-        self.palette = Palette::load();
     }
 }
 
@@ -335,7 +332,6 @@ impl Default for LayoutParams {
             min_window_width: 520,
             preview_corner_radius: 6.0,
             default_style: Style::Grid,
-            palette: Palette::load(),
         };
         params.update_from_config(&Config::default());
         params

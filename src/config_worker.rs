@@ -141,6 +141,8 @@ pub struct Config {
 
 pub enum ConfigEvent {
     Updated,
+    /// COSMIC's accent color or light/dark mode changed.
+    ThemeChanged,
 }
 
 pub struct ConfigHandle {
@@ -313,6 +315,13 @@ impl ConfigHandle {
             {
                 tracing::warn!("Failed to watch {}: {}", target_dir.display(), err);
             }
+            // COSMIC's theme files live under the desktop's config directory.
+            if let Some(cosmic_dir) = crate::theme::cosmic_config_dir()
+                && cosmic_dir.is_dir()
+                && let Err(err) = watcher.watch(&cosmic_dir, notify::RecursiveMode::Recursive)
+            {
+                tracing::warn!("Failed to watch {}: {}", cosmic_dir.display(), err);
+            }
             let names: Vec<_> = [Some(config_path.as_path()), target.as_deref()]
                 .into_iter()
                 .flatten()
@@ -334,10 +343,15 @@ impl ConfigHandle {
             loop {
                 tokio::select! {
                     Some(event) = async_rx.recv() => {
-                        if let Ok(Event { kind, paths, .. }) = event
-                            && is_config_change(&kind, &paths, &names)
-                            && event_tx.send(ConfigEvent::Updated).is_err()
-                        {
+                        let Ok(Event { kind, paths, .. }) = event else { continue };
+                        let change = if is_config_change(&kind, &paths, &names) {
+                            ConfigEvent::Updated
+                        } else if crate::theme::is_theme_change(&kind, &paths) {
+                            ConfigEvent::ThemeChanged
+                        } else {
+                            continue;
+                        };
+                        if event_tx.send(change).is_err() {
                             break;
                         }
                     }
@@ -356,6 +370,7 @@ impl ConfigHandle {
     pub async fn recv(&mut self) -> Option<ConfigEvent> {
         while let Some(event) = self.event_rx.recv().await {
             match event {
+                ConfigEvent::ThemeChanged => return Some(event),
                 ConfigEvent::Updated => {
                     if let Some(path) = &self.path {
                         match load_config(path) {

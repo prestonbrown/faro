@@ -375,6 +375,13 @@ impl Daemon {
                 self.gui.update_from_config(self.config_handle.get_config());
                 Ok(())
             }
+            Wake::Config(ConfigEvent::ThemeChanged) => {
+                self.gui.reload_palette();
+                if self.visible && self.wayland_client.has_surfaces() {
+                    self.request_repaint()?;
+                }
+                Ok(())
+            }
         }
     }
 

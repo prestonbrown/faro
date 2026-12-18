@@ -54,6 +54,7 @@ pub struct Gui {
     /// needs them all or its copy of the atlas drifts.
     pending_textures: TexturesDelta,
     icons: HashMap<String, TextureHandle>,
+    palette: Palette,
 
     icon_resizer: ImageResizer<String>,
     icon_worker: IconWorker,
@@ -84,6 +85,7 @@ impl Gui {
             pixels_per_point: 1.0,
             pending_textures: TexturesDelta::default(),
             icons: HashMap::new(),
+            palette: Palette::load(),
             icon_resizer: ImageResizer::new(),
             icon_worker: IconWorker::new(),
             event_rx,
@@ -91,6 +93,11 @@ impl Gui {
         };
         gui.update_from_config(config);
         gui
+    }
+
+    /// Rereads the COSMIC theme colors; the next frame draws with them.
+    pub fn reload_palette(&mut self) {
+        self.palette = Palette::load();
     }
 
     pub fn update_from_config(&mut self, config: &Config) {
@@ -286,7 +293,7 @@ impl Gui {
             },
         );
         let layout = self.state.calculate_layout();
-        let palette = layout.params.palette;
+        let palette = self.palette;
         let ctx = DrawCtx {
             icons: &self.icons,
             events: &self.event_tx,

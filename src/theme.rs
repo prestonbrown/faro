@@ -1,7 +1,11 @@
 //! Colors and fonts taken from the running COSMIC desktop, so the switcher
 //! follows the user's accent color and light/dark mode.
 
-use std::{fs, path::PathBuf, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use egui::Color32;
 
@@ -25,7 +29,13 @@ const FALLBACK_ACCENT: Color32 = Color32::from_rgb(0x63, 0xc5, 0xea);
 
 impl Palette {
     pub fn load() -> Self {
-        let is_dark = cosmic_config_dir()
+        Self::load_from(cosmic_config_dir().as_deref())
+    }
+
+    /// Reads the palette from a COSMIC config directory; `None`, or files that
+    /// are missing or unreadable, give the dark palette with the fallback accent.
+    pub fn load_from(dir: Option<&Path>) -> Self {
+        let is_dark = dir
             .and_then(|dir| fs::read_to_string(dir.join("com.system76.CosmicTheme.Mode/v1/is_dark")).ok())
             .is_none_or(|s| s.trim() != "false");
 
@@ -34,7 +44,7 @@ impl Palette {
         } else {
             "com.system76.CosmicTheme.Light"
         };
-        let accent = cosmic_config_dir()
+        let accent = dir
             .and_then(|dir| fs::read_to_string(dir.join(theme).join("v1/accent")).ok())
             .and_then(|ron| parse_base_color(&ron))
             .unwrap_or(FALLBACK_ACCENT);
@@ -69,8 +79,25 @@ impl Palette {
     }
 }
 
-fn cosmic_config_dir() -> Option<PathBuf> {
+pub fn cosmic_config_dir() -> Option<PathBuf> {
     crate::paths::config_home().map(|dir| dir.join("cosmic"))
+}
+
+/// Whether a file-system event under COSMIC's config directory changes what
+/// the palette reads: the light/dark switch or an accent color.
+pub fn is_theme_change(kind: &notify::EventKind, paths: &[PathBuf]) -> bool {
+    !matches!(kind, notify::EventKind::Access(_))
+        && paths.iter().any(|path| {
+            let in_theme_dir = path
+                .parent()
+                .and_then(Path::parent)
+                .and_then(Path::file_name)
+                .is_some_and(|name| name.to_string_lossy().starts_with("com.system76.CosmicTheme."));
+            in_theme_dir
+                && path
+                    .file_name()
+                    .is_some_and(|name| name == "accent" || name == "is_dark")
+        })
 }
 
 /// Reads `base: (red: .., green: .., blue: ..)` from a COSMIC accent RON file.
@@ -133,6 +160,64 @@ pub fn install_system_font(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scratch_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("faro-theme-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_theme(dir: &Path, rel: &str, text: &str) {
+        let path = dir.join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    const RED: &str = "(base: (red: 1.0, green: 0.0, blue: 0.0, alpha: 1.0))";
+    const BLUE: &str = "(base: (red: 0.0, green: 0.0, blue: 1.0, alpha: 1.0))";
+
+    #[test]
+    fn palette_follows_the_active_mode_and_its_accent() {
+        let dir = scratch_dir("mode");
+        write_theme(&dir, "com.system76.CosmicTheme.Dark/v1/accent", RED);
+        write_theme(&dir, "com.system76.CosmicTheme.Light/v1/accent", BLUE);
+        write_theme(&dir, "com.system76.CosmicTheme.Mode/v1/is_dark", "true");
+        let dark = Palette::load_from(Some(&dir));
+        assert_eq!(dark.accent, Color32::from_rgb(255, 0, 0));
+
+        write_theme(&dir, "com.system76.CosmicTheme.Mode/v1/is_dark", "false");
+        let light = Palette::load_from(Some(&dir));
+        assert_eq!(light.accent, Color32::from_rgb(0, 0, 255));
+        assert_ne!(light.panel, dark.panel);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn palette_without_theme_files_uses_the_fallback_accent() {
+        let dir = scratch_dir("empty");
+        assert_eq!(Palette::load_from(Some(&dir)).accent, FALLBACK_ACCENT);
+        assert_eq!(Palette::load_from(None).accent, FALLBACK_ACCENT);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_accent_and_mode_files_in_theme_dirs_are_theme_changes() {
+        use notify::{
+            EventKind,
+            event::{AccessKind, ModifyKind},
+        };
+        let modify = EventKind::Modify(ModifyKind::Any);
+        let changed = |kind: &EventKind, path: &str| is_theme_change(kind, &[PathBuf::from(path)]);
+        assert!(changed(&modify, "/c/cosmic/com.system76.CosmicTheme.Dark/v1/accent"));
+        assert!(changed(&modify, "/c/cosmic/com.system76.CosmicTheme.Mode/v1/is_dark"));
+        assert!(!changed(&modify, "/c/cosmic/com.system76.CosmicTheme.Dark/v1/success"));
+        assert!(!changed(&modify, "/c/cosmic/com.system76.Other/v1/accent"));
+        assert!(!changed(
+            &EventKind::Access(AccessKind::Any),
+            "/c/cosmic/com.system76.CosmicTheme.Dark/v1/accent"
+        ));
+    }
 
     #[test]
     fn parses_accent_base_not_hover() {

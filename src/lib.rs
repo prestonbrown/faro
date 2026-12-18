@@ -1,12 +1,14 @@
 pub mod config_worker;
 pub mod daemon;
 pub mod draw;
+pub mod fs_util;
 pub mod gui;
 pub mod gui_state;
 pub mod icon_helper;
 pub mod image_resizer;
 pub mod ipc;
 pub mod launch;
+pub mod paths;
 pub mod renderer;
 pub mod setup;
 pub mod theme;

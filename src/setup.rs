@@ -6,6 +6,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::paths;
+
 const NEXT_ACTION: &str = "WindowSwitcher";
 const PREVIOUS_ACTION: &str = "WindowSwitcherPrevious";
 const SYSTEM_AUTOSTART: &str = "/etc/xdg/autostart/faro.desktop";
@@ -159,38 +161,16 @@ pub fn unbind(existing: &str) -> Option<String> {
     removed.then(|| kept.join("\n") + "\n")
 }
 
-/// An XDG base directory: the variable if it holds an absolute path, else
-/// `$HOME/<fallback>` (the spec says to ignore empty or relative values).
-fn xdg_dir(var: Option<std::ffi::OsString>, home: Option<std::ffi::OsString>, fallback: &str) -> Option<PathBuf> {
-    var.map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| {
-        home.map(PathBuf::from)
-            .filter(|h| h.is_absolute())
-            .map(|h| h.join(fallback))
-    })
-}
-
-pub(crate) fn config_home() -> Option<PathBuf> {
-    xdg_dir(std::env::var_os("XDG_CONFIG_HOME"), std::env::var_os("HOME"), ".config")
-}
-
-fn state_home() -> Option<PathBuf> {
-    xdg_dir(
-        std::env::var_os("XDG_STATE_HOME"),
-        std::env::var_os("HOME"),
-        ".local/state",
-    )
-}
-
 fn shortcuts_path() -> Option<PathBuf> {
-    Some(config_home()?.join("cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions"))
+    Some(paths::config_home()?.join("cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions"))
 }
 
 fn user_autostart_path() -> Option<PathBuf> {
-    Some(config_home()?.join("autostart/faro.desktop"))
+    Some(paths::config_home()?.join("autostart/faro.desktop"))
 }
 
 fn marker_path() -> Option<PathBuf> {
-    Some(state_home()?.join("faro/setup-done"))
+    Some(paths::state_home()?.join("faro/setup-done"))
 }
 
 fn is_cosmic() -> bool {
@@ -202,12 +182,7 @@ fn write_with_backup(path: &Path, contents: &str) -> anyhow::Result<()> {
     if path.exists() {
         fs::copy(path, path.with_extension("faro-backup"))?;
     }
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("faro-tmp");
-    fs::write(&tmp, contents)?;
-    fs::rename(&tmp, path)?;
+    crate::fs_util::replace_atomically(path, contents.as_bytes())?;
     Ok(())
 }
 
@@ -473,18 +448,27 @@ mod tests {
     }
 
     #[test]
-    fn empty_or_relative_xdg_values_fall_back_to_home() {
-        let home = Some("/home/u".into());
+    fn writing_through_a_symlink_keeps_the_link_the_mode_and_a_backup() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!("faro-setup-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("dotfiles-actions");
+        let link = dir.join("system_actions");
+        fs::write(&real, "old\n").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+        symlink(&real, &link).unwrap();
+
+        write_with_backup(&link, "new\n").unwrap();
+
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_to_string(&real).unwrap(), "new\n");
+        assert_eq!(fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(
-            xdg_dir(Some("".into()), home.clone(), ".config"),
-            Some("/home/u/.config".into())
+            fs::read_to_string(dir.join("system_actions.faro-backup")).unwrap(),
+            "old\n"
         );
-        assert_eq!(
-            xdg_dir(Some("rel".into()), home.clone(), ".config"),
-            Some("/home/u/.config".into())
-        );
-        assert_eq!(xdg_dir(Some("/x".into()), home, ".config"), Some("/x".into()));
-        assert_eq!(xdg_dir(None, Some("".into()), ".config"), None);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

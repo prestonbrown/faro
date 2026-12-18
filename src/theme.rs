@@ -73,10 +73,7 @@ impl Palette {
 }
 
 fn cosmic_config_dir() -> Option<PathBuf> {
-    std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-        .map(|dir| dir.join("cosmic"))
+    crate::paths::config_home().map(|dir| dir.join("cosmic"))
 }
 
 /// Reads `base: (red: .., green: .., blue: ..)` from a COSMIC accent RON file.

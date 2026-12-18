@@ -249,26 +249,12 @@ fn edit_config(
         .context("config file is not valid TOML; not overwriting it")?;
     edit(&mut doc)?;
 
-    let dir = path.parent().context("config path has no parent directory")?;
-    fs::create_dir_all(dir)?;
-    let tmp = path.with_extension(format!("toml.tmp{}", std::process::id()));
-    fs::write(&tmp, doc.to_string())?;
-    if let Ok(metadata) = fs::metadata(path) {
-        fs::set_permissions(&tmp, metadata.permissions())?;
-    }
-    // The temporary file becomes the config file, so this is the new file's
-    // metadata whatever else touches the path afterwards.
-    let written = fs::metadata(&tmp)?;
-    if let Err(err) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(err.into());
-    }
-    Ok(written)
+    crate::fs_util::replace_atomically(path, doc.to_string().as_bytes())
 }
 
 /// The config file's path for the current user (`$XDG_CONFIG_HOME/faro/faro.toml`).
 pub fn config_file_path() -> Option<PathBuf> {
-    crate::setup::config_home().map(|dir| dir.join("faro").join(CONFIG_FILE_NAME))
+    crate::paths::config_home().map(|dir| dir.join("faro").join(CONFIG_FILE_NAME))
 }
 
 impl Default for ConfigHandle {

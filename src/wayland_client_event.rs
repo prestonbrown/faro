@@ -15,6 +15,7 @@ pub enum WaylandClientEvent {
     Egui(Vec<egui::Event>),
     ModifierChange,
     PaintRequest,
+    ScaleChanged(f32),
     TopLevelAdded(u32),
     TopLevelActivated(u32),
     TopLevelTitleUpdate(u32, String),

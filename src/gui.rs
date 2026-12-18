@@ -32,6 +32,12 @@ pub struct Gui {
 
     state: GuiState,
     cursor_icon: CursorIcon,
+    /// Scale every egui frame is laid out at, so frames built for input handling
+    /// never flip the font atlas between scales.
+    pixels_per_point: f32,
+    /// Texture changes from frames whose paint output was discarded; the renderer
+    /// needs them all or its copy of the atlas drifts.
+    pending_textures: TexturesDelta,
     icons: HashMap<String, TextureHandle>,
 
     icon_resizer: ImageResizer<String>,
@@ -60,6 +66,8 @@ impl Gui {
             egui_ctx: context,
             state: Default::default(),
             cursor_icon: CursorIcon::Default,
+            pixels_per_point: 1.0,
+            pending_textures: TexturesDelta::default(),
             icons: HashMap::new(),
             icon_resizer: ImageResizer::new(),
             icon_worker: IconWorker::new(),
@@ -226,7 +234,14 @@ impl Gui {
         self.state.set_monitor_width(width);
     }
 
-    fn build_ui(&mut self, raw_input: RawInput) -> FullOutput {
+    fn build_ui(&mut self, mut raw_input: RawInput) -> FullOutput {
+        raw_input.viewports.insert(
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                native_pixels_per_point: Some(self.pixels_per_point),
+                ..Default::default()
+            },
+        );
         let layout = self.state.calculate_layout();
         let palette = layout.params.palette;
         let ctx = DrawCtx {
@@ -237,7 +252,7 @@ impl Gui {
         };
         let mut pointer = PointerState::default();
 
-        let full_output = self.egui_ctx.run_ui(raw_input, |ui| {
+        let mut full_output = self.egui_ctx.run_ui(raw_input, |ui| {
             ui.multiply_opacity(ease_out_cubic(layout.open_progress));
             let painter = ui.painter().clone();
             let p = layout.params;
@@ -283,6 +298,8 @@ impl Gui {
         };
         self.state.set_hovered_item(pointer.hovered_item);
 
+        self.pending_textures
+            .append(std::mem::take(&mut full_output.textures_delta));
         full_output
     }
 
@@ -294,7 +311,14 @@ impl Gui {
         &self.cursor_icon
     }
 
-    pub fn get_output(&mut self, width: f32, height: f32) -> (TexturesDelta, Vec<ClippedPrimitive>) {
+    pub fn get_output(
+        &mut self,
+        width: f32,
+        height: f32,
+        pixels_per_point: f32,
+    ) -> (TexturesDelta, Vec<ClippedPrimitive>) {
+        // `width`/`height` are logical points; rasterization happens at `pixels_per_point`.
+        self.pixels_per_point = pixels_per_point;
         self.state.tick(Instant::now());
         let raw_input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))),
@@ -308,7 +332,7 @@ impl Gui {
             .tessellate(full_output.shapes, full_output.pixels_per_point);
 
         self.state.mark_repainted();
-        (full_output.textures_delta, primitives)
+        (std::mem::take(&mut self.pending_textures), primitives)
     }
 }
 

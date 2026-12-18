@@ -41,6 +41,10 @@ pub struct Daemon {
 
     ipc_listener: UnboundedReceiver<IpcCommand>,
     visible: bool,
+    /// Preferred fractional scale; kept across shows so the next open starts right.
+    scale: f32,
+    /// The current surface has had its first layer-shell configure.
+    configured: bool,
 
     screenshot_timer: Timer,
 
@@ -85,6 +89,8 @@ impl Daemon {
             pending_previews: HashMap::new(),
             ipc_listener,
             visible: false,
+            scale: 1.0,
+            configured: false,
             screenshot_timer: Timer::new(Duration::from_secs(5)),
             required_modifiers: Self::DEFAULT_REQ_MODIFIER.to_vec(),
             config_handle,
@@ -128,7 +134,18 @@ impl Daemon {
                                 continue;
                             }
 
-                            self.renderer.init_surface(&mut self.wayland_client, self.width, self.height, self.renderer_tx.clone())?;
+                            self.configured = true;
+                            self.wayland_client.set_logical_size(self.width, self.height);
+                            self.renderer.init_surface(&mut self.wayland_client, self.width, self.height, self.scale, self.renderer_tx.clone())?;
+                        }
+                        WaylandClientEvent::ScaleChanged(scale) => {
+                            if (scale - self.scale).abs() > f32::EPSILON {
+                                debug!("scale {} -> {}", self.scale, scale);
+                                self.scale = scale;
+                                if self.visible && self.configured && self.wayland_client.has_surfaces() {
+                                    self.renderer.init_surface(&mut self.wayland_client, self.width, self.height, self.scale, self.renderer_tx.clone())?;
+                                }
+                            }
                         }
                         WaylandClientEvent::Egui(events) => {
                             self.gui.handle_events(events);
@@ -324,6 +341,7 @@ impl Daemon {
             }
             (self.width, self.height) = self.gui.get_window_dimensions();
 
+            self.configured = false;
             self.wayland_client.create_surfaces(
                 &self.wayland_client_q.handle(),
                 self.width,
@@ -337,6 +355,7 @@ impl Daemon {
             }
             tracing::trace!("SURFACES CREATED");
         } else {
+            self.configured = false;
             self.renderer.destroy_surface(&mut self.wayland_client)?;
             self.wayland_client.destroy_surfaces();
 

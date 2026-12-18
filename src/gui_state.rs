@@ -1025,6 +1025,10 @@ impl GuiState {
         let animating = self.is_animating();
         if animating {
             self.needs_repaint = true;
+        } else {
+            // Frames stop while nothing moves, so the next animation's first
+            // frame must not count the idle time since this one.
+            self.last_tick = None;
         }
         animating
     }
@@ -2013,6 +2017,31 @@ mod tests {
         let neighbor_outer = neighbor.project(w / 2.0).0.max(neighbor.project(-w / 2.0).0);
         let visible = neighbor_outer - center_edge;
         assert!(visible > 0.55 * w, "neighbor shows {visible} of {w}");
+    }
+
+    /// A switch after the carousel has been still for a while starts from
+    /// where it was: the idle time is not counted as animation time.
+    #[test]
+    fn carousel_switch_after_idle_starts_smoothly() {
+        let windows = many(5);
+        let mut state = state_with(&refs(&windows));
+        state.set_style_override(Some(Style::Carousel));
+        state.reset_selected_item();
+        let start = Instant::now();
+        let mut now = start;
+        while state.tick(now) {
+            now += Duration::from_millis(16);
+        }
+        let from = state.selection_position;
+
+        now += Duration::from_secs(2);
+        state.select_next_item();
+        state.tick(now);
+        let first = (state.selection_position - from).abs();
+        state.tick(now + Duration::from_millis(16));
+        let second = (state.selection_position - from).abs();
+        assert!(first < 0.05, "first frame moved {first}");
+        assert!(second < 0.2, "second frame moved {second}");
     }
 
     #[test]

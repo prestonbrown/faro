@@ -172,7 +172,7 @@ fn load_config_or_default(path: &Path) -> Config {
 
 /// Sets the style, as chosen from the switcher's toolbar; see `set_config_value`.
 pub fn save_style(path: &Path, style: Style) -> anyhow::Result<()> {
-    set_config_value(path, &["style"], style_name(style).into()).map(drop)
+    set_config_value(path, &["style"], serialized_name(&style).into()).map(drop)
 }
 
 /// Sets the value at `keys` (e.g. `["window", "padding"]`) in the file at
@@ -387,19 +387,32 @@ impl ConfigHandle {
     }
 }
 
-pub fn style_name(style: Style) -> &'static str {
-    match style {
-        Style::Grid => "grid",
-        Style::Icons => "icons",
-        Style::Strip => "strip",
-        Style::List => "list",
-        Style::Carousel => "carousel",
-        Style::Fan => "fan",
+/// How serde writes a unit enum value in the config file (`Style::Fan` is `"fan"`).
+pub fn serialized_name<T: Serialize>(value: &T) -> String {
+    match toml::Value::try_from(value) {
+        Ok(toml::Value::String(name)) => name,
+        other => panic!("not a unit enum value: {other:?}"),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn faro_owns_exactly_the_top_level_keys_of_its_config() {
+        let table = toml::Value::try_from(Config::default()).unwrap();
+        let mut keys: Vec<&str> = table.as_table().unwrap().keys().map(String::as_str).collect();
+        let mut owned = OWNED_KEYS.to_vec();
+        keys.sort();
+        owned.sort();
+        assert_eq!(keys, owned);
+    }
+
+    #[test]
+    fn enum_values_are_written_under_their_serde_names() {
+        assert_eq!(serialized_name(&Style::Carousel), "carousel");
+        assert_eq!(serialized_name(&RenderBackend::Gl), "Gl");
+    }
+
     #[test]
     fn max_width_is_a_percentage_up_to_100_and_pixels_above() {
         let width = |max_width| {

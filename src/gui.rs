@@ -478,18 +478,41 @@ fn paint_text(ui: &Ui, painter: &Painter, pos: Pos2, job: LayoutJob) -> Rect {
     rect
 }
 
+/// How long ago something happened, in the largest whole unit.
+#[derive(Debug, PartialEq)]
+enum Age {
+    JustNow,
+    Minutes(u64),
+    Hours(u64),
+    Days(u64),
+}
+
+impl Age {
+    fn from_secs(secs: u64) -> Age {
+        match secs {
+            0..60 => Age::JustNow,
+            60..3600 => Age::Minutes(secs / 60),
+            3600..86400 => Age::Hours(secs / 3600),
+            _ => Age::Days(secs / 86400),
+        }
+    }
+
+    fn between(at: Instant, now: Instant) -> Age {
+        Age::from_secs(now.saturating_duration_since(at).as_secs())
+    }
+}
+
 /// "just now", "4m", "2h", "3d"; empty if the window hasn't been used since
 /// the daemon started.
 fn age_label(last_active: Option<Instant>, now: Instant) -> String {
     let Some(at) = last_active else {
         return String::new();
     };
-    let secs = now.saturating_duration_since(at).as_secs();
-    match secs {
-        0..60 => "just now".to_owned(),
-        60..3600 => format!("{}m", secs / 60),
-        3600..86400 => format!("{}h", secs / 3600),
-        _ => format!("{}d", secs / 86400),
+    match Age::between(at, now) {
+        Age::JustNow => "just now".to_owned(),
+        Age::Minutes(n) => format!("{n}m"),
+        Age::Hours(n) => format!("{n}h"),
+        Age::Days(n) => format!("{n}d"),
     }
 }
 
@@ -502,13 +525,12 @@ fn age_sentence(last_active: Option<Instant>, now: Instant) -> String {
 
 /// "Used 3 minutes ago", "Closed just now".
 fn ago_sentence(verb: &str, at: Instant, now: Instant) -> String {
-    let secs = now.saturating_duration_since(at).as_secs();
     let plural = |n: u64, unit: &str| format!("{verb} {n} {unit}{} ago", if n == 1 { "" } else { "s" });
-    match secs {
-        0..60 => format!("{verb} just now"),
-        60..3600 => plural(secs / 60, "minute"),
-        3600..86400 => plural(secs / 3600, "hour"),
-        _ => plural(secs / 86400, "day"),
+    match Age::between(at, now) {
+        Age::JustNow => format!("{verb} just now"),
+        Age::Minutes(n) => plural(n, "minute"),
+        Age::Hours(n) => plural(n, "hour"),
+        Age::Days(n) => plural(n, "day"),
     }
 }
 
@@ -1629,6 +1651,32 @@ mod tests {
         };
         // Opening the switcher selects the previously used window.
         assert_eq!(selected, 1);
+    }
+
+    #[test]
+    fn ages_change_unit_exactly_at_a_minute_an_hour_and_a_day() {
+        let now = Instant::now() + Duration::from_secs(400_000);
+        let at = |secs| now - Duration::from_secs(secs);
+        let labels: Vec<String> = [59, 60, 3599, 3600, 86399, 86400]
+            .into_iter()
+            .map(|secs| age_label(Some(at(secs)), now))
+            .collect();
+        assert_eq!(labels, ["just now", "1m", "59m", "1h", "23h", "1d"]);
+        let sentences: Vec<String> = [59, 60, 3599, 3600, 86399, 86400]
+            .into_iter()
+            .map(|secs| ago_sentence("Used", at(secs), now))
+            .collect();
+        assert_eq!(
+            sentences,
+            [
+                "Used just now",
+                "Used 1 minute ago",
+                "Used 59 minutes ago",
+                "Used 1 hour ago",
+                "Used 23 hours ago",
+                "Used 1 day ago"
+            ]
+        );
     }
 
     #[test]

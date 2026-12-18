@@ -231,9 +231,9 @@ pub enum Activation {
     Launch(String),
 }
 
-/// Whether `query` (already lowercase) is empty or found in any of `fields`.
+/// Whether `query` is empty or found in any of `fields`, by the rule `find_match` applies.
 fn any_contains<const N: usize>(query: &str, fields: [&str; N]) -> bool {
-    query.is_empty() || fields.iter().any(|field| field.to_lowercase().contains(query))
+    query.is_empty() || fields.iter().any(|field| find_match(field, query).is_some())
 }
 
 /// Whether two app ids name the same app. Windows without an app id belong
@@ -447,15 +447,15 @@ pub enum ToolbarButton {
 
 impl ToolbarButton {
     /// Left to right: the layouts, then the gear.
-    pub const ALL: [ToolbarButton; 7] = [
-        ToolbarButton::Style(Style::Grid),
-        ToolbarButton::Style(Style::Icons),
-        ToolbarButton::Style(Style::Strip),
-        ToolbarButton::Style(Style::List),
-        ToolbarButton::Style(Style::Carousel),
-        ToolbarButton::Style(Style::Fan),
-        ToolbarButton::Settings,
-    ];
+    pub const ALL: [ToolbarButton; Style::ALL.len() + 1] = {
+        let mut buttons = [ToolbarButton::Settings; Style::ALL.len() + 1];
+        let mut i = 0;
+        while i < Style::ALL.len() {
+            buttons[i] = ToolbarButton::Style(Style::ALL[i]);
+            i += 1;
+        }
+        buttons
+    };
 }
 
 /// What a toolbar click asks of the daemon.
@@ -1959,6 +1959,19 @@ mod tests {
     }
 
     #[test]
+    fn the_toolbar_lists_every_layout_then_the_gear() {
+        let layouts: Vec<Style> = ToolbarButton::ALL
+            .iter()
+            .filter_map(|button| match button {
+                ToolbarButton::Style(style) => Some(*style),
+                ToolbarButton::Settings => None,
+            })
+            .collect();
+        assert_eq!(layouts, Style::ALL);
+        assert_eq!(ToolbarButton::ALL.last(), Some(&ToolbarButton::Settings));
+    }
+
+    #[test]
     fn the_gear_asks_for_settings_and_a_layout_button_asks_for_its_style() {
         assert_eq!(
             ToolbarButton::Settings.click_action(false),
@@ -2632,6 +2645,21 @@ mod tests {
         state.signal_item_activation(1);
         assert_eq!(ids_for(&mut state, "term"), vec![0, 1]);
         assert_eq!(state.get_selected_item_id(), Some(0));
+    }
+
+    #[test]
+    fn pinned_apps_closed_windows_and_open_windows_match_a_query_the_same_way() {
+        // A capital sigma at the end of a word lowercases to a different letter
+        // as a whole string than as a single character; one rule must decide.
+        let mut state = state_with(&[("ΟΔΟΣ", "street"), ("ΟΔΟΣ 2", "gone")]);
+        state.remove_item(1);
+        state.set_pinned(vec![PinnedApp::new("maps", "ΟΔΟΣ")]);
+        state.set_style_override(Some(Style::Grid));
+        state.push_query("οδοσ");
+        assert_eq!(
+            entry_list(&mut state),
+            [Entry::Window(0), Entry::Pinned(0), Entry::Closed(0)]
+        );
     }
 
     #[test]

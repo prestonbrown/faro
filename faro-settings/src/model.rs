@@ -211,11 +211,6 @@ pub fn backend_at(index: usize) -> Option<RenderBackend> {
     BACKENDS.get(index).copied()
 }
 
-/// The `render_backend` value as written in the file.
-pub fn backend_name(backend: RenderBackend) -> &'static str {
-    BACKEND_NAMES[backend_index(backend)]
-}
-
 /// Swaps the entry at `index` with the one above it. False when it is
 /// already first or out of range.
 pub fn move_up(list: &mut [String], index: usize) -> bool {
@@ -451,7 +446,7 @@ impl Store {
     pub fn set_style(&mut self, style: Style) {
         self.apply(|config| {
             config.style = style;
-            Some((&["style"], config_worker::style_name(style).into()))
+            Some((&["style"], config_worker::serialized_name(&style).into()))
         });
     }
 
@@ -465,7 +460,7 @@ impl Store {
     pub fn set_backend(&mut self, backend: RenderBackend) {
         self.apply(|config| {
             config.render_backend = backend;
-            Some((&["render_backend"], backend_name(backend).into()))
+            Some((&["render_backend"], config_worker::serialized_name(&backend).into()))
         });
     }
 
@@ -650,7 +645,7 @@ mod tests {
         assert_eq!(LAYOUT_NAMES[layout_index(Style::Fan)], "Fan");
         assert_eq!(backend_at(2), Some(RenderBackend::Gl));
         assert_eq!(backend_index(RenderBackend::Software), 3);
-        assert_eq!(backend_name(RenderBackend::Vulkan), "Vulkan");
+        assert_eq!(BACKEND_NAMES[backend_index(RenderBackend::Vulkan)], "Vulkan");
         assert_eq!(backend_at(4), None);
     }
 
@@ -821,6 +816,20 @@ mod tests {
         store.set_blur(false);
 
         assert!(!file.store().config().window.blur);
+    }
+
+    #[test]
+    fn the_listed_names_match_what_is_written_to_the_file() {
+        for (index, style) in Style::ALL.into_iter().enumerate() {
+            assert_eq!(
+                LAYOUT_NAMES[index].to_lowercase(),
+                config_worker::serialized_name(&style)
+            );
+        }
+        assert_eq!(LAYOUT_NAMES.len(), Style::ALL.len());
+        for (index, backend) in BACKENDS.into_iter().enumerate() {
+            assert_eq!(BACKEND_NAMES[index], config_worker::serialized_name(&backend));
+        }
     }
 
     #[test]

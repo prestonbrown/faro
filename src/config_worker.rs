@@ -144,8 +144,12 @@ fn load_config_or_default(path: &Path) -> Config {
 
 /// Sets only the `style` key of the file at `path`, creating the file (and its
 /// directory) if needed. Everything else the user wrote is kept as is. The
-/// file is replaced atomically.
+/// file is replaced atomically. When `path` is a symlink, the file it points
+/// to is the one replaced, so the link stays, and the file keeps its
+/// permissions.
 pub fn save_style(path: &Path, style: Style) -> anyhow::Result<()> {
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = target.as_path();
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
         Err(err) if err.kind() == io::ErrorKind::NotFound => String::new(),
@@ -160,6 +164,9 @@ pub fn save_style(path: &Path, style: Style) -> anyhow::Result<()> {
     fs::create_dir_all(dir)?;
     let tmp = path.with_extension(format!("toml.tmp{}", std::process::id()));
     fs::write(&tmp, doc.to_string())?;
+    if let Ok(metadata) = fs::metadata(path) {
+        fs::set_permissions(&tmp, metadata.permissions())?;
+    }
     if let Err(err) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(err.into());
@@ -215,6 +222,20 @@ impl ConfigHandle {
                 tracing::warn!("Failed to watch config directory: {}", err);
                 return;
             };
+            // A symlinked config file is edited where it points, so that
+            // directory is watched too.
+            let target = fs::canonicalize(&config_path).ok().filter(|t| *t != config_path);
+            if let Some(target_dir) = target.as_deref().and_then(Path::parent)
+                && let Err(err) = watcher.watch(target_dir, notify::RecursiveMode::NonRecursive)
+            {
+                tracing::warn!("Failed to watch {}: {}", target_dir.display(), err);
+            }
+            let names: Vec<_> = [Some(config_path.as_path()), target.as_deref()]
+                .into_iter()
+                .flatten()
+                .filter_map(Path::file_name)
+                .map(|name| name.to_os_string())
+                .collect();
 
             let (async_tx, mut async_rx) = tokio::sync::mpsc::unbounded_channel();
             std::thread::spawn(move || {
@@ -232,7 +253,7 @@ impl ConfigHandle {
                     Some(event) = async_rx.recv() => {
                         if let Ok(Event { kind, paths, .. }) = event
                             && !matches!(kind, EventKind::Access(_))
-                            && paths.iter().any(|p| p.file_name() == config_path.file_name())
+                            && paths.iter().any(|p| p.file_name().is_some_and(|n| names.iter().any(|m| m == n)))
                             && event_tx.send(ConfigEvent::Updated).is_err()
                         {
                             break;
@@ -407,5 +428,22 @@ mod tests {
         assert!(save_style(&dir.file(), Style::Fan).is_err());
 
         assert_eq!(fs::read_to_string(dir.file()).unwrap(), garbage);
+    }
+
+    #[test]
+    fn saving_through_a_symlink_keeps_the_link_and_permissions() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = TempDir::new("symlink");
+        let real = dir.0.join("dotfiles.toml");
+        fs::write(&real, "# mine\n").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o600)).unwrap();
+        symlink(&real, dir.file()).unwrap();
+
+        save_style(&dir.file(), Style::Fan).unwrap();
+
+        assert!(fs::symlink_metadata(dir.file()).unwrap().file_type().is_symlink());
+        let text = fs::read_to_string(&real).unwrap();
+        assert!(text.contains("# mine") && text.contains("style = \"fan\""), "{text}");
+        assert_eq!(fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
     }
 }

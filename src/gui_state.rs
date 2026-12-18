@@ -504,6 +504,15 @@ impl LayoutResult<'_> {
         }
     }
 
+    /// Whether the window at `position` shares an app with the selected window.
+    pub fn is_same_app_as_selection(&self, position: usize) -> bool {
+        let selected = self.selected_item.and_then(|selected| self.window(selected));
+        match (selected, self.window(position)) {
+            (Some(selected), Some(window)) => same_app(selected.get_app_id(), window.get_app_id()),
+            _ => false,
+        }
+    }
+
     /// The 1-9 badge of the window at `position`: its place among the windows.
     pub fn number_badge(&self, position: usize) -> Option<usize> {
         self.window(position)?;
@@ -2687,6 +2696,20 @@ mod tests {
         state.select_index(1);
         state.select_same_app(false);
         assert_eq!(state.get_selected_item_id(), Some(3));
+    }
+
+    #[test]
+    fn windows_of_the_selected_app_are_marked_whatever_the_id_case() {
+        let mut state = state_with(&[("a", "Kitty"), ("b", "brave"), ("c", "kitty"), ("d", "")]);
+        state.reset_selected_item();
+        select_id(&mut state, 0);
+        let layout = state.calculate_layout();
+        let marked: Vec<&str> = (0..4)
+            .filter(|&p| layout.is_same_app_as_selection(p))
+            .map(|p| layout.window(p).unwrap().get_title())
+            .collect();
+        assert_eq!(marked.len(), 2);
+        assert!(marked.contains(&"a") && marked.contains(&"c"), "{marked:?}");
     }
 
     #[test]

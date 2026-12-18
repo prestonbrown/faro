@@ -1501,11 +1501,6 @@ fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, po
     let offset = stage_focus_offset(Style::Fan, layout.entries.len(), layout.selection_position) * spread;
     let pivot = pos2(stage.center().x + offset, selected_center_y + radius + lift_height);
     let stage_painter = painter.with_clip_rect(stage.expand(4.0));
-    let selected_app = layout
-        .selected_item
-        .and_then(|position| layout.window(position))
-        .map(|item| item.get_app_id());
-
     let distance = |position: usize| position as f32 - layout.selection_position;
     let reach = metrics::FAN_SIDE_CARDS as f32 + 1.0;
     let mut order: Vec<usize> = (0..layout.entries.len())
@@ -1563,7 +1558,7 @@ fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, po
                 &map,
                 Stroke::new(2.5, palette.accent),
             ));
-        } else if selected_app.is_some_and(|app| !app.is_empty() && app == item.get_app_id()) {
+        } else if layout.is_same_app_as_selection(position) {
             let stroke = Stroke::new(1.5, palette.accent.gamma_multiply(0.55 * card_tint.a() as f32 / 255.0));
             stage_painter.add(warped_outline(local, STAGE_RADIUS, &map, stroke));
         }

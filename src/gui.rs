@@ -3,7 +3,7 @@ use std::{fmt::Debug, time::Instant};
 use crate::{
     config_worker::Config,
     draw::{Fill, warped_outline, warped_rounded_rect},
-    gui_state::{Activation, ClosedWindow, same_app, stage_focus_offset, Entry, GuiState, Item, LayoutResult, PinnedApp, Section, metrics},
+    gui_state::{Activation, ClosedWindow, find_match, same_app, stage_focus_offset, Entry, GuiState, Item, LayoutResult, PinnedApp, Section, metrics},
     icon_helper::{IconHelper, IconWorker},
     image_resizer::ImageResizer,
     ipc::Style,
@@ -16,7 +16,7 @@ use egui::{
     ahash::{HashMap, HashMapExt},
     epaint::TextShape,
     pos2,
-    text::{LayoutJob, TextFormat, TextWrapping},
+    text::{LayoutJob, LayoutSection, TextFormat, TextWrapping},
 };
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
@@ -426,6 +426,21 @@ fn text_job(text: &str, font: FontId, color: Color32, max_width: f32, max_rows: 
     job
 }
 
+/// Colors the part of `job`'s text that the search matched, as the ranking
+/// found it.
+fn highlight_match(mut job: LayoutJob, query: &str, color: Color32) -> LayoutJob {
+    let Some(found) = find_match(&job.text, query) else { return job };
+    let Some(base) = job.sections.first().map(|section| section.format.clone()) else { return job };
+    let highlighted = TextFormat { color, ..base.clone() };
+    let end = job.text.len();
+    job.sections = [(0..found.range.start, base.clone()), (found.range.clone(), highlighted), (found.range.end..end, base)]
+        .into_iter()
+        .filter(|(range, _)| !range.is_empty())
+        .map(|(byte_range, format)| LayoutSection { leading_space: 0.0, byte_range, format })
+        .collect();
+    job
+}
+
 /// Lays out and paints text; `pos` is the top left, or the top center for
 /// `Align::Center`.
 fn paint_text(ui: &Ui, painter: &Painter, pos: Pos2, job: LayoutJob) -> Rect {
@@ -532,10 +547,12 @@ fn entry_view<'a>(layout: &'a LayoutResult, ctx: &DrawCtx, position: usize) -> O
 }
 
 /// The small dot marking a pinned app that is running, at an icon's corner.
+/// Marks a pinned app that has an open window: a short bar under its icon,
+/// as docks do.
 fn draw_running_dot(painter: &Painter, icon: Rect, palette: Palette) {
-    let center = icon.right_bottom() + Vec2::new(2.0, 2.0);
-    painter.circle_filled(center, 5.5, palette.panel);
-    painter.circle_filled(center, 3.5, palette.accent);
+    let size = Vec2::new((icon.width() * 0.45).max(10.0), 3.5);
+    let bar = Rect::from_center_size(pos2(icon.center().x, icon.max.y + 4.0), size);
+    painter.rect_filled(bar, size.y / 2.0, palette.accent);
 }
 
 fn draw_badge(painter: &Painter, center: Pos2, number: usize, palette: Palette) {
@@ -720,6 +737,7 @@ fn draw_card(
     let close_size = 22.0;
     let title_right = if selected { header.max.x - close_size - 6.0 } else { header.max.x };
     let job = text_job(item.get_title(), FontId::proportional(16.0), palette.text, (title_right - x).max(0.0), 1, Align::LEFT);
+    let job = highlight_match(job, layout.query, palette.accent);
     let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
     painter.galley(pos2(x, row_y - galley.size().y / 2.0), galley, palette.text);
 
@@ -780,6 +798,7 @@ fn draw_compact_cell(ui: &Ui, painter: &Painter, ctx: &DrawCtx, layout: &LayoutR
     let width = (rect.max.x - x - p.item_padding as f32).max(0.0);
     let color = if view.dimmed { palette.text_dim } else { palette.text };
     let title = text_job(view.label, FontId::proportional(15.0), color, width, 1, Align::LEFT);
+    let title = highlight_match(title, layout.query, palette.accent);
     let title_galley = ui.fonts_mut(|fonts| fonts.layout_job(title));
     match view.detail {
         Some(detail) => {
@@ -840,6 +859,7 @@ fn draw_icons(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, 
                 draw_badge(painter, pos2(rect.min.x + 16.0, rect.min.y + 16.0), number, palette);
             }
             let job = text_job(item.get_title(), FontId::proportional(15.0), palette.text, width, 2, Align::Center);
+            let job = highlight_match(job, layout.query, palette.accent);
             paint_text(ui, painter, text_pos, job);
         } else if let Some(view) = entry_view(layout, ctx, position) {
             paint_app_icon(ui, painter, ctx, view.app_id, view.label, icon, view.dimmed);
@@ -849,6 +869,7 @@ fn draw_icons(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, 
             let color = if view.dimmed { palette.text_dim } else { palette.text };
             let rows = if view.detail.is_some() { 1 } else { 2 };
             let title = text_job(view.label, FontId::proportional(15.0), color, width, rows, Align::Center);
+            let title = highlight_match(title, layout.query, palette.accent);
             let title_rect = paint_text(ui, painter, text_pos, title);
             if let Some(detail) = view.detail {
                 let job = text_job(&detail, FontId::proportional(13.0), palette.text_dim, width, 1, Align::Center);
@@ -868,6 +889,7 @@ fn draw_caption(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx
         (true, None) => (String::new(), palette.text),
     };
     let title_job = text_job(&title, FontId::proportional(18.0), color, caption.width(), 1, Align::Center);
+    let title_job = highlight_match(title_job, layout.query, palette.accent);
     let title_rect = paint_text(ui, painter, pos2(caption.center().x, caption.min.y), title_job);
     if let Some(line) = secondary {
         let job = text_job(&line, FontId::proportional(14.0), palette.text_dim, caption.width(), 1, Align::Center);
@@ -938,6 +960,7 @@ fn draw_list(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, p
             title_right = age_rect.min.x - 12.0;
         }
         let job = text_job(label, FontId::proportional(16.0), color, (title_right - x).max(0.0), 1, Align::LEFT);
+        let job = highlight_match(job, layout.query, palette.accent);
         let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
         painter.galley(pos2(x, rect.center().y - galley.size().y / 2.0), galley, color);
     }

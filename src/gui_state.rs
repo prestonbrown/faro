@@ -68,20 +68,46 @@ impl Item {
         if query.is_empty() {
             return Some(0);
         }
-        let ranks = [&self.title, &self.app_id].map(|text| {
-            let text = text.to_lowercase();
-            let mut found = None;
-            for (pos, _) in text.match_indices(query) {
-                let at_word_start = text[..pos].chars().next_back().is_none_or(|c| !c.is_alphanumeric());
-                if at_word_start {
-                    return Some(0);
-                }
-                found = Some(1);
-            }
-            found
-        });
-        ranks.into_iter().flatten().min()
+        [&self.title, &self.app_id]
+            .into_iter()
+            .filter_map(|text| find_match(text, query))
+            .map(|found| if found.word_start { 0 } else { 1 })
+            .min()
     }
+}
+
+/// Where a search matched inside a text.
+#[derive(Debug, PartialEq)]
+pub struct Match {
+    /// Byte range in the original text.
+    pub range: std::ops::Range<usize>,
+    /// Whether the match begins a word.
+    pub word_start: bool,
+}
+
+/// Finds `query` in `text`, ignoring case: the first match that begins a
+/// word, else the first match anywhere. `None` for an empty query.
+pub fn find_match(text: &str, query: &str) -> Option<Match> {
+    let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
+    let query: Vec<char> = query.chars().map(lower).collect();
+    if query.is_empty() {
+        return None;
+    }
+    let chars: Vec<(usize, char)> = text.char_indices().map(|(i, c)| (i, lower(c))).collect();
+    let mut first = None;
+    for start in 0..chars.len().saturating_sub(query.len() - 1) {
+        if !chars[start..start + query.len()].iter().map(|&(_, c)| c).eq(query.iter().copied()) {
+            continue;
+        }
+        let end = chars.get(start + query.len()).map_or(text.len(), |&(i, _)| i);
+        let word_start = start == 0 || !chars[start - 1].1.is_alphanumeric();
+        let found = Match { range: chars[start].0..end, word_start };
+        if word_start {
+            return Some(found);
+        }
+        first.get_or_insert(found);
+    }
+    first
 }
 
 /// How many closed windows are remembered.
@@ -348,6 +374,8 @@ pub mod metrics {
     pub const COMPACT_CELL: [f32; 2] = [230.0, 60.0];
     pub const COMPACT_ICON: f32 = 32.0;
     pub const LIST_HEADING: f32 = 28.0;
+    /// Extra space above every section heading but the first.
+    pub const SECTION_GAP: f32 = 10.0;
 }
 
 pub struct LayoutComputed {
@@ -530,12 +558,18 @@ impl GuiState {
             .collect();
         // Stable sort: within a rank the most-recently-used order stays.
         ranked.sort_by_key(|&(rank, _)| rank);
-        let windows = ranked.into_iter().map(|(_, i)| Entry::Window(i));
+        let shown_windows: Vec<usize> = ranked.into_iter().map(|(_, i)| i).collect();
+        let windows = shown_windows.iter().map(|&i| Entry::Window(i));
         if !style_has_sections(self.style()) {
             return windows.collect();
         }
+        // While searching, a pinned app whose window already matched would
+        // only repeat it.
+        let repeats_a_match = |app: &PinnedApp| {
+            !query.is_empty() && shown_windows.iter().any(|&i| same_app(&self.items[i].app_id, &app.app_id))
+        };
         let pinned = (0..self.pinned.len())
-            .filter(|&i| self.pinned[i].matches(query))
+            .filter(|&i| self.pinned[i].matches(query) && !repeats_a_match(&self.pinned[i]))
             .map(Entry::Pinned);
         let closed = (0..self.closed.len())
             .filter(|&i| self.closed[i].matches(query))
@@ -1080,7 +1114,7 @@ impl GuiState {
                 let count = rows.len().max(1) as u32;
                 height += p.section_label_height + count * height_of(*section) + (count - 1) * p.items_vertical_gap;
                 if index > 0 {
-                    height += p.items_vertical_gap;
+                    height += p.items_vertical_gap + metrics::SECTION_GAP as u32;
                 }
             }
             (widest, height)
@@ -1096,7 +1130,10 @@ impl GuiState {
         let mut rects = Vec::new();
         let mut labels = Vec::new();
         let mut y = label.y;
-        for (section, widths) in &shown {
+        for (index, (section, widths)) in shown.iter().enumerate() {
+            if index > 0 {
+                y += metrics::SECTION_GAP;
+            }
             labels.push((Pos2::new(label.x, y), *section));
             y += p.section_label_height as f32;
             let cell_height = height_of(*section);
@@ -1575,6 +1612,33 @@ mod tests {
                 assert!(left >= -half_stage && right <= half_stage, "{style:?} at {position}");
             }
         }
+    }
+
+    #[test]
+    fn find_match_prefers_a_word_start_and_returns_original_byte_offsets() {
+        let found = find_match("Notes — Notebook", "note").unwrap();
+        assert_eq!((found.range, found.word_start), (0..4, true));
+        let found = find_match("keynote — Notes", "NOTE").unwrap();
+        assert_eq!((found.range, found.word_start), (12..16, true));
+        let found = find_match("keynote", "note").unwrap();
+        assert_eq!((found.range, found.word_start), (3..7, false));
+        let found = find_match("Ünïcode Ärger", "är").unwrap();
+        assert_eq!(&"Ünïcode Ärger"[found.range], "Är");
+        assert_eq!(find_match("abc", "abcd"), None);
+        assert_eq!(find_match("abc", ""), None);
+    }
+
+    #[test]
+    fn a_search_leaves_out_pinned_apps_whose_window_already_matched() {
+        let mut state = state_with_sections(Style::List);
+        // Pinned "y" (Why) has window b; pinned "p" (Pee) has none.
+        state.push_query("y");
+        assert_eq!(entry_list(&mut state), [Entry::Window(1)]);
+        state.pop_query();
+        state.push_query("e");
+        assert!(entry_list(&mut state).contains(&Entry::Pinned(1)));
+        state.pop_query();
+        assert!(entry_list(&mut state).contains(&Entry::Pinned(0)), "without a search both show");
     }
 
     #[test]

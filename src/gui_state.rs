@@ -616,11 +616,7 @@ pub fn spring(position: f32, velocity: f32, target: f32, dt: f32) -> (f32, f32) 
 
 impl GuiState {
     pub fn update_from_config(&mut self, config: &Config) {
-        let selected = self.selected_entry();
-        self.layout_params.update_from_config(config);
-        self.refresh_visible();
-        self.restore_selection(selected);
-        self.needs_repaint = true;
+        self.keeping_selection(|state| state.layout_params.update_from_config(config));
     }
 
     /// Replaces the pinned apps shown in the grid, icons and list layouts.
@@ -642,24 +638,12 @@ impl GuiState {
         self.entries.get(self.selected_item).copied()
     }
 
-    fn restore_selection(&mut self, entry: Option<Entry>) {
-        if let Some(index) = entry.and_then(|e| self.entries.iter().position(|&x| x == e)) {
-            self.selected_item = index;
-            self.selection_position = index as f32;
-            self.selection_velocity = 0.0;
-        }
-    }
-
     pub fn style(&self) -> Style {
         self.style_override.unwrap_or(self.layout_params.default_style)
     }
 
     pub fn set_style_override(&mut self, style: Option<Style>) {
-        let selected = self.selected_entry();
-        self.style_override = style;
-        self.refresh_visible();
-        self.restore_selection(selected);
-        self.needs_repaint = true;
+        self.keeping_selection(|state| state.style_override = style);
     }
 
     /// What `query` (already lowercase) shows in the current style, in display
@@ -735,12 +719,12 @@ impl GuiState {
                 .or(windows.first())
                 .copied()
         });
-        if let Some(index) = index
-            && index != self.selected_item
-        {
+        if let Some(index) = index {
             self.selected_item = index;
-            self.selection_position = index as f32;
-            self.selection_velocity = 0.0;
+            if index != old {
+                self.selection_position = index as f32;
+                self.selection_velocity = 0.0;
+            }
         }
     }
 
@@ -2318,6 +2302,37 @@ mod tests {
                 Entry::Closed(1)
             ]
         );
+    }
+
+    #[test]
+    fn switching_to_a_windows_only_style_moves_a_closed_selection_to_the_nearest_window() {
+        for style in [Style::Strip, Style::Carousel, Style::Fan] {
+            let mut state = state_with_sections(Style::Grid);
+            state.select_index(6);
+            state.selection_position = 6.0;
+            assert_eq!(state.selected_entry(), Some(Entry::Closed(1)));
+
+            state.set_style_override(Some(style));
+
+            assert_eq!(state.selected_entry(), Some(Entry::Window(2)), "{style:?}");
+            assert_eq!(
+                state.selection_position, 2.0,
+                "{style:?}: the animated position follows the selection"
+            );
+        }
+    }
+
+    #[test]
+    fn switching_to_a_windows_only_style_keeps_a_selected_window() {
+        let mut state = state_with_sections(Style::Grid);
+        state.select_index(3);
+        assert_eq!(state.selected_entry(), Some(Entry::Window(1)));
+        state.selection_position = 3.0;
+
+        state.set_style_override(Some(Style::Strip));
+
+        assert_eq!(state.selected_entry(), Some(Entry::Window(1)));
+        assert_eq!(state.selection_position, 1.0);
     }
 
     #[test]

@@ -35,8 +35,9 @@ pub struct Daemon {
     /// `None` while the compositor centers it.
     top: Option<u32>,
     renderer: Box<dyn Renderer>,
-    /// The configured backend `renderer` was built for, even when a GPU backend
-    /// fell back to software.
+    /// The configured backend the daemon has settled on: the one `renderer` was
+    /// built for (even when a GPU backend fell back to software), or one it could
+    /// not restart into, so neither case is retried on every loop.
     render_backend: RenderBackend,
     wayland_client: WaylandClient,
     wayland_client_q: EventQueue<WaylandClient>,
@@ -201,14 +202,17 @@ impl Daemon {
             self.wayland_client_q.flush()?;
 
             // The switcher's textures live in its renderer, so a new backend needs a
-            // fresh daemon. Waiting until it is hidden keeps the restart unseen.
+            // fresh daemon. Waiting until it is hidden, with no request queued,
+            // keeps the restart unseen and loses no Alt+Tab.
             let wanted = self.config_handle.get_config().render_backend;
-            if !self.visible && wanted != self.render_backend {
+            if !self.visible && wanted != self.render_backend && self.ipc_listener.is_empty() {
                 tracing::info!(
                     "Restarting to switch the render backend from {:?} to {wanted:?}",
                     self.render_backend
                 );
-                return Err(restart_in_place());
+                let err = restart_in_place();
+                tracing::warn!("Keeping the {:?} renderer: {err:#}", self.render_backend);
+                self.render_backend = wanted;
             }
 
             let Some(read_guard) = self.wayland_client_q.prepare_read() else {

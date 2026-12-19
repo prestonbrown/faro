@@ -717,6 +717,7 @@ impl Daemon {
             }
             tracing::trace!("showing the switcher");
             self.gui.reset_selected_item();
+            self.gui.refresh_icons();
             if self.reveal_deadline.is_some() {
                 self.gui.hold();
             }

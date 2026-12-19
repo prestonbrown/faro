@@ -110,6 +110,11 @@ impl Gui {
         self.palette = Palette::load();
     }
 
+    /// Picks up icons that changed on disk since they were loaded.
+    pub fn refresh_icons(&mut self) {
+        self.icon_worker.refresh();
+    }
+
     pub fn update_from_config(&mut self, config: &Config) {
         self.state.update_from_config(config);
         let pinned = config

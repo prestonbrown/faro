@@ -1,11 +1,11 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     env,
     ffi::OsStr,
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use crate::{
@@ -280,7 +280,8 @@ impl IconHelper {
 
     fn read_image(path: &Path) -> anyhow::Result<DynamicImage> {
         if path.extension() != Some(OsStr::new("svg")) {
-            return Ok(ImageReader::open(path)?.decode()?);
+            // The resizer takes only RGBA; an opaque icon decodes to RGB.
+            return Ok(ImageReader::open(path)?.decode()?.into_rgba8().into());
         }
         let tree = resvg::usvg::Tree::from_data(&fs::read(path)?, &Default::default())?;
         let size = Self::RENDER_SIZE;
@@ -304,17 +305,63 @@ impl IconHelper {
         Ok(DynamicImage::ImageRgba8(buffer))
     }
 
-    fn get_icon_for_app_id(app_id: &str) -> Option<DynamicImage> {
-        Self::icon_paths(app_id).find_map(|path| Self::read_image(&path).ok())
+    /// The icon for `app_id`, unless its file is still the one `known` names.
+    fn get_icon_for_app_id(app_id: &str, known: Option<&IconFile>) -> Option<(IconFile, DynamicImage)> {
+        Self::first_new_icon(Self::icon_paths(app_id), known)
+    }
+
+    /// The first readable icon in `paths`; none if that one is `known`.
+    fn first_new_icon(
+        paths: impl Iterator<Item = PathBuf>,
+        known: Option<&IconFile>,
+    ) -> Option<(IconFile, DynamicImage)> {
+        for path in paths {
+            let Some(file) = IconFile::of(&path) else {
+                continue;
+            };
+            if Some(&file) == known {
+                return None;
+            }
+            if let Ok(image) = Self::read_image(&path) {
+                return Some((file, image));
+            }
+        }
+        None
     }
 }
 
+/// Identifies the contents of an icon file without reading it. Flatpak gives
+/// every file the same modification time, but its real path names the build.
+#[derive(Clone, PartialEq, Debug)]
+struct IconFile {
+    real_path: PathBuf,
+    modified: SystemTime,
+    len: u64,
+}
+
+impl IconFile {
+    fn of(path: &Path) -> Option<Self> {
+        let real_path = fs::canonicalize(path).ok()?;
+        let meta = fs::metadata(&real_path).ok()?;
+        Some(Self {
+            modified: meta.modified().ok()?,
+            len: meta.len(),
+            real_path,
+        })
+    }
+}
+
+/// A finished lookup: the app id and its icon, if there is a new one.
+type IconAnswer = (String, Option<(IconFile, DynamicImage)>);
+
 pub struct IconWorker {
-    sender: UnboundedSender<(String, Option<DynamicImage>)>,
-    receiver: UnboundedReceiver<(String, Option<DynamicImage>)>,
+    sender: UnboundedSender<IconAnswer>,
+    receiver: UnboundedReceiver<IconAnswer>,
     slots: Arc<Semaphore>,
     /// App ids whose lookup has been requested and not yet answered.
     in_flight: HashSet<String>,
+    /// The file each icon handed out came from.
+    loaded: HashMap<String, IconFile>,
 }
 
 impl Default for IconWorker {
@@ -331,6 +378,16 @@ impl IconWorker {
             receiver,
             slots: Arc::new(Semaphore::new(BLOCKING_JOBS)),
             in_flight: HashSet::new(),
+            loaded: HashMap::new(),
+        }
+    }
+
+    /// Looks up again the icons handed out so far. `recv` returns the ones
+    /// whose file changed, as when an app is updated.
+    pub fn refresh(&mut self) {
+        let app_ids: Vec<_> = self.loaded.keys().cloned().collect();
+        for app_id in app_ids {
+            self.get_icon(app_id);
         }
     }
 
@@ -342,21 +399,23 @@ impl IconWorker {
         }
         let sender = self.sender.clone();
         let slots = self.slots.clone();
+        let known = self.loaded.get(&app_id).cloned();
         tokio::spawn(async move {
             let lookup = app_id.clone();
-            let icon = run_blocking(slots, move || IconHelper::get_icon_for_app_id(&lookup))
+            let icon = run_blocking(slots, move || IconHelper::get_icon_for_app_id(&lookup, known.as_ref()))
                 .await
                 .flatten();
             let _ = sender.send((app_id, icon));
         });
     }
 
-    /// The next icon found; apps without an icon are skipped.
+    /// The next new icon; apps without one are skipped.
     pub async fn recv(&mut self) -> Option<(String, DynamicImage)> {
         loop {
             let (app_id, icon) = self.receiver.recv().await?;
             self.in_flight.remove(&app_id);
-            if let Some(icon) = icon {
+            if let Some((file, icon)) = icon {
+                self.loaded.insert(app_id.clone(), file);
                 return Some((app_id, icon));
             }
         }
@@ -462,5 +521,32 @@ mod tests {
         assert!(!hidden_from_menus.0.is_listed());
         assert!(hidden_from_menus.1, "still matches windows");
         assert!(!removed.1);
+    }
+
+    #[test]
+    fn an_icon_is_read_again_only_when_its_file_changes() {
+        let dir = std::env::temp_dir().join(format!("faro-icons-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("app.png");
+        let write = |width| image::RgbaImage::new(width, 1).save(&path).unwrap();
+        let look = |known: Option<&IconFile>| {
+            IconHelper::first_new_icon([dir.join("missing.png"), path.clone()].into_iter(), known)
+        };
+
+        image::RgbImage::new(2, 1).save(&path).unwrap();
+        let (_, opaque) = look(None).expect("an icon without transparency is read");
+        assert!(opaque.as_rgba8().is_some(), "every icon comes out as RGBA");
+
+        write(3);
+        let (first, image) = look(None).expect("the first lookup reads the icon");
+        assert_eq!(image.width(), 3);
+        assert!(look(Some(&first)).is_none(), "the same file is not read again");
+
+        write(900);
+        let (second, image) = look(Some(&first)).expect("a replaced file is read again");
+        assert_eq!(image.width(), 900);
+        assert_ne!(first, second);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

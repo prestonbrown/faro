@@ -13,13 +13,19 @@ and the config keys. Keep it in step when behavior changes.
 - `src/daemon.rs`: the daemon loop. Config changes apply live, except `render_backend`:
   the renderer holds the switcher's textures, so the daemon re-executes itself (same
   PID) the next time the switcher is hidden.
-- `src/gui_state.rs`: switcher state and layout math for the six layouts. Most unit tests
-  live here.
-- `src/gui.rs`, `src/draw.rs`, `src/renderer.rs`, `src/theme.rs`: drawing.
-- `src/wayland_client*.rs`: toplevel list, previews, focus and activation tokens.
-- `src/config_worker.rs`: reads `$XDG_CONFIG_HOME/faro/faro.toml` and is the one writer
-  for it. Writes edit only Faro's keys in place (comments and unknown keys survive) and
-  replace the file atomically.
+- `src/gui_state/`: switcher state and layout math for the six layouts. `entries.rs` (what is
+  listed), `params.rs` (layout types), `lists.rs`, `search.rs`, `selection.rs`, `motion.rs`
+  (animation), `layout.rs`, `cards.rs` (3D card placement). Most unit tests live here, next
+  to the code they cover; shared builders are in `test_support.rs`.
+- `src/gui/`, `src/draw.rs`, `src/renderer.rs`, `src/theme.rs`: drawing. `gui/mod.rs` is the
+  `Gui`; `helpers.rs`, `chrome.rs`, `flat.rs` (grid, icons, strip, list) and `stage.rs`
+  (carousel, fan) draw. `draw.rs` holds the warped-mesh primitives.
+- `src/wayland_client/`, `src/wayland_client_event.rs`: toplevel list (`toplevels.rs`),
+  previews (`capture.rs`), focus and activation tokens (`activation.rs`), the layer surface
+  (`surfaces.rs`) and smithay's handler impls (`handlers.rs`).
+- `src/config_worker/`: reads `$XDG_CONFIG_HOME/faro/faro.toml` (`file.rs`) and is the one
+  writer for it. Writes edit only Faro's keys in place (comments and unknown keys survive)
+  and replace the file atomically. `types.rs` holds the config, `watch.rs` the file watcher.
 - `src/launch.rs`: starting programs. Every launch goes through `spawn_detached`.
 - `src/setup.rs`: the Alt+Tab binding in COSMIC's shortcuts, and autostart.
 - `src/ipc.rs`: the CLI-to-daemon socket under `$XDG_RUNTIME_DIR/faro/`.

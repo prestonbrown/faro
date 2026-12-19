@@ -247,19 +247,18 @@ fn install_at(exe: &Path, paths: &SetupPaths) -> anyhow::Result<InstallReport> {
         }
     }
 
-    // A package install provides a system autostart entry; otherwise add the user's own.
+    // The user's entry hides a package's, so one that Faro wrote for another binary, or to
+    // turn autostart off, is dropped when the package has an entry and rewritten when not.
     if let Some(autostart) = &paths.autostart {
-        let system = paths.system_autostart.exists();
-        if system && is_our_autostart_override(autostart) {
-            fs::remove_file(autostart)?;
-        } else if !system && !autostart.exists() {
-            write_with_backup(
-                autostart,
-                &format!(
-                    "[Desktop Entry]\nType=Application\nName=Faro\nComment=Window switcher\nExec={} daemon\nNoDisplay=true\n",
-                    shell_quote(&exe.to_string_lossy())
-                ),
-            )?;
+        let wanted = autostart_entry(exe);
+        let current = fs::read_to_string(autostart).ok();
+        let stale = current.as_deref().is_some_and(|s| s != wanted && is_our_autostart(s));
+        if paths.system_autostart.exists() {
+            if stale {
+                fs::remove_file(autostart)?;
+            }
+        } else if stale || !autostart.exists() {
+            write_with_backup(autostart, &wanted)?;
         }
     }
 
@@ -272,8 +271,23 @@ fn install_at(exe: &Path, paths: &SetupPaths) -> anyhow::Result<InstallReport> {
     Ok(report)
 }
 
-fn is_our_autostart_override(path: &Path) -> bool {
-    fs::read_to_string(path).is_ok_and(|s| s.contains("Name=Faro") && s.contains("Hidden=true"))
+fn autostart_entry(exe: &Path) -> String {
+    format!(
+        "[Desktop Entry]\nType=Application\nName=Faro\nComment=Window switcher\nExec={} daemon\nNoDisplay=true\n",
+        shell_quote(&exe.to_string_lossy())
+    )
+}
+
+/// Whether Faro wrote this autostart entry: `install` starts the daemon,
+/// `uninstall` hides the package's entry. Anything else is the user's own.
+fn is_our_autostart(text: &str) -> bool {
+    let exe = text
+        .lines()
+        .find_map(|line| line.strip_prefix("Exec=")?.strip_suffix(" daemon"));
+    match exe {
+        Some(exe) => text == autostart_entry(Path::new(exe.trim_matches('\''))),
+        None => text.contains("Name=Faro") && text.contains("Hidden=true"),
+    }
 }
 
 /// Restores COSMIC's switcher and stops the daemon from starting at login.
@@ -379,6 +393,51 @@ mod tests {
         assert!(shortcuts.contains("/opt/faro/faro show --previous"), "{shortcuts}");
         assert!(!shortcuts.contains("faro-settings"));
         assert!(autostart.contains("Exec=/opt/faro/faro daemon\n"), "{autostart}");
+    }
+
+    /// The user's autostart entry after `install_at("/usr/bin/faro")` ran over `before`.
+    fn autostart_after(name: &str, before: &str, packaged: bool) -> Option<String> {
+        let (dir, paths) = temp_paths(name);
+        let autostart = paths.autostart.as_ref().unwrap();
+        fs::create_dir_all(autostart.parent().unwrap()).unwrap();
+        fs::write(autostart, before).unwrap();
+        if packaged {
+            fs::write(&paths.system_autostart, "").unwrap();
+        }
+        install_at(Path::new("/usr/bin/faro"), &paths).unwrap();
+        let after = fs::read_to_string(autostart).ok();
+        let _ = fs::remove_dir_all(&dir);
+        after
+    }
+
+    const HAND_INSTALL: &str = "[Desktop Entry]\nType=Application\nName=Faro\nComment=Window switcher\nExec=/home/u/.local/bin/faro daemon\nNoDisplay=true\n";
+    const TURNED_OFF: &str = "[Desktop Entry]\nType=Application\nName=Faro\nHidden=true\n";
+
+    #[test]
+    fn the_packages_autostart_replaces_an_entry_faro_wrote_earlier() {
+        assert_eq!(autostart_after("pkg-hand", HAND_INSTALL, true), None);
+        assert_eq!(autostart_after("pkg-off", TURNED_OFF, true), None);
+    }
+
+    #[test]
+    fn without_a_package_an_entry_faro_wrote_earlier_starts_the_new_binary() {
+        for (name, before) in [("own-hand", HAND_INSTALL), ("own-off", TURNED_OFF)] {
+            let after = autostart_after(name, before, false).unwrap();
+            assert!(after.contains("Exec=/usr/bin/faro daemon\n"), "{after}");
+            assert!(!after.contains("Hidden"), "{after}");
+        }
+    }
+
+    #[test]
+    fn an_autostart_entry_the_user_edited_is_kept() {
+        let edited = HAND_INSTALL.replace("Exec=", "Exec=env RUST_LOG=debug ");
+        let renamed = HAND_INSTALL.replace("Comment=Window switcher", "Comment=mine");
+        for (i, text) in [edited, renamed].iter().enumerate() {
+            for packaged in [true, false] {
+                let name = format!("edited-{i}-{packaged}");
+                assert_eq!(autostart_after(&name, text, packaged).as_ref(), Some(text));
+            }
+        }
     }
 
     #[test]

@@ -55,6 +55,8 @@ sudo apt install ./faro_*_amd64.deb
 
 That's all. Faro starts for everyone logged in to COSMIC, and at every login after that. The first time it runs for a user, it binds Alt+Tab and Shift+Alt+Tab in that user's COSMIC shortcuts.
 
+If you had installed Faro by hand before, run `/usr/bin/faro bind` once. It points Alt+Tab and the login entry at the packaged version, and you can then delete the old files.
+
 ### Other distributions
 
 Extract `faro-x86_64-linux.tar.gz`, copy `faro` and `faro-settings` to a directory such as `~/.local/bin`, and run `faro daemon` once. On its first run Faro binds Alt+Tab and adds itself to `~/.config/autostart`.

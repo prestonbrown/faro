@@ -7,16 +7,21 @@ set -e
 
 if [ "$1" = "configure" ]; then
     loginctl list-users --no-legend 2>/dev/null | while read -r uid user _; do
-        pgrep -u "$uid" -x cosmic-session >/dev/null 2>&1 || continue
+        session=$(pgrep -u "$uid" -x cosmic-session | head -n 1)
+        [ -n "$session" ] || continue
         run="/run/user/$uid"
         sock=$(ls "$run" 2>/dev/null | grep -E '^wayland-[0-9]+$' | sort -V | head -n 1)
         [ -n "$sock" ] || continue
-        home=$(getent passwd "$user" | cut -d: -f6)
         pkill -u "$uid" -x faro >/dev/null 2>&1 || true
         sleep 0.2
-        runuser -u "$user" -- env HOME="$home" XDG_RUNTIME_DIR="$run" \
-            WAYLAND_DISPLAY="$sock" XDG_CURRENT_DESKTOP=COSMIC \
-            setsid -f /usr/bin/faro daemon </dev/null >/dev/null 2>&1 || true
+        # The session's own environment: Faro finds icons through XDG_DATA_DIRS and
+        # passes its PATH on to the programs it starts.
+        grep -z '^[^=-][^=]*=' "/proc/$session/environ" | xargs -0 sh -c '
+            user=$1 run=$2 sock=$3; shift 3
+            exec runuser -u "$user" -- env -i "$@" XDG_RUNTIME_DIR="$run" \
+                WAYLAND_DISPLAY="$sock" XDG_CURRENT_DESKTOP=COSMIC \
+                setsid -f /usr/bin/faro daemon
+        ' sh "$user" "$run" "$sock" >/dev/null 2>&1 || true
     done
 fi
 

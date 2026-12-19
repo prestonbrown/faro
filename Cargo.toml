@@ -2,7 +2,7 @@
 members = [".", "faro-settings"]
 
 [workspace.package]
-version = "0.7.1"
+version = "0.7.2"
 
 [package]
 name = "faro"

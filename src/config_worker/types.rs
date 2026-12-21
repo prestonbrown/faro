@@ -92,6 +92,16 @@ pub enum RenderBackend {
     Software,
 }
 
+impl RenderBackend {
+    /// The backend that actually draws: `Default` is the software renderer.
+    pub fn effective(self) -> Self {
+        match self {
+            Self::Default => Self::Software,
+            other => other,
+        }
+    }
+}
+
 impl From<RenderBackend> for Backends {
     fn from(val: RenderBackend) -> Self {
         match val {
@@ -118,8 +128,9 @@ impl From<RenderBackend> for Backends {
 #[derive(Default, Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub struct Config {
-    /// `Default` uses the GPU (Vulkan, else GL) and falls back to `Software`
-    /// when no GPU is usable; `Vulkan`, `Gl` or `Software` force one.
+    /// `Default` is the software renderer, which keeps the daemon small;
+    /// `Vulkan` and `Gl` draw on the GPU and fall back to `Software` when
+    /// none is usable.
     pub render_backend: RenderBackend,
     /// grid, icons, strip, list, carousel or fan
     pub style: Style,
@@ -132,6 +143,15 @@ pub struct Config {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn default_backend_draws_in_software_and_gpu_choices_stay() {
+        use super::RenderBackend::*;
+        assert_eq!(Default.effective(), Software);
+        assert_eq!(Software.effective(), Software);
+        assert_eq!(Vulkan.effective(), Vulkan);
+        assert_eq!(Gl.effective(), Gl);
+    }
+
     use super::*;
 
     #[test]

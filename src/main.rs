@@ -58,8 +58,20 @@ enum Commands {
     Unbind,
 }
 
-#[tokio::main(flavor = "multi_thread")]
-async fn main() {
+/// Two workers are plenty for one socket, one Wayland connection and a few timers; the default
+/// is one per core, each with its own stack and allocator arena.
+fn main() {
+    faro::memory::limit_arenas();
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(4)
+        .enable_all()
+        .build()
+        .expect("could not start the async runtime")
+        .block_on(run());
+}
+
+async fn run() {
     tracing_subscriber::fmt::init();
     let cli = Cli::parse();
 

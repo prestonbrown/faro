@@ -1,28 +1,5 @@
 //! CPU software render backend for egui
 //!
-//! ## Basic example usage:
-//! ```rust
-//!use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
-//!let buffer = &mut vec![[0u8; 4]; 512 * 512];
-//!let mut buffer_ref = BufferMutRef::new(buffer, 512, 512);
-//!let ctx = egui::Context::default();
-//!let mut demo = egui_demo_lib::DemoWindows::default();
-//!let mut sw_render = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
-//!
-//!let out = ctx.run_ui(egui::RawInput::default(), |ui| {
-//!    demo.ui(ui);
-//!});
-//!
-//!let primitives = ctx.tessellate(out.shapes, out.pixels_per_point);
-//!
-//!sw_render.render(
-//!    &mut buffer_ref,
-//!    &primitives,
-//!    &out.textures_delta,
-//!    out.pixels_per_point,
-//!);
-//!```
-//!
 
 #![allow(clippy::needless_doctest_main)]
 #![no_std]
@@ -819,6 +796,7 @@ impl EguiSoftwareRender {
                             };
                         }
                     }
+                    texture.opaque = texture.opaque && texture.data.iter().all(|p| p[3] == 255);
                 }
             } else {
                 let new_texture = EguiTexture::new(self.output_field_order, delta.options, size, &pixels);

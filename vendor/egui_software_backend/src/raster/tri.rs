@@ -1,9 +1,10 @@
 use constify::constify;
+use egui::Vec2;
 
 use crate::{
     BufferMutRef,
     color::{SelectedImpl, vec4_to_u8x4},
-    egui_texture::EguiTexture,
+    egui_texture::{EguiTexture, lerp_u8x4, mul_u8x4},
     raster::{
         bary::SingleStepper,
         span::{calc_row_span, step_rcp},
@@ -80,7 +81,18 @@ fn draw_tri_impl<
             let ss_start = (ss_min.x + start) as usize;
             let ss_end = (ss_min.x + end) as usize;
 
-            if alpha_blend && !vert_uvs_vary {
+            if vert_uvs_vary && !vert_col_vary {
+                draw_textured_span(
+                    buffer,
+                    texture,
+                    draw,
+                    vert_uv_stepper.attr,
+                    vert_uv_stepper.step_x,
+                    ss_start..ss_end,
+                    ss_y as usize,
+                    alpha_blend,
+                );
+            } else if alpha_blend && !vert_uvs_vary {
                 let dst = buffer.get_mut_span(ss_start, ss_end, ss_y as usize);
                 if vert_col_vary {
                     simd_impl.egui_blend_u8_slice_one_src_tinted_fn(
@@ -137,4 +149,87 @@ fn draw_tri_impl<
             vert_uv_stepper.row_step();
         }
     }
+}
+
+/// One row of a textured triangle with a constant tint: bilinear samples of `texture`, stepped in 16.16
+/// fixed point from `uv` by `uv_step` per pixel. Matches `EguiTexture::sample_bilinear` for clamped textures.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn draw_textured_span(
+    buffer: &mut BufferMutRef,
+    texture: &EguiTexture,
+    draw: &DrawInfo,
+    uv: Vec2,
+    uv_step: Vec2,
+    xs: core::ops::Range<usize>,
+    y: usize,
+    alpha_blend: bool,
+) {
+    let tint = draw.const_vert_color_u8x4;
+    let white = tint == [255; 4];
+    let tint32 = u32::from_ne_bytes(tint);
+    // A fully opaque source replaces the destination.
+    let blend = alpha_blend && !(texture.opaque && tint[3] == 255);
+    let dst = buffer.get_mut_span(xs.start, xs.end, y);
+    let n = dst.len();
+
+    let clamped = matches!(texture.options.wrap_mode, egui::TextureWrapMode::ClampToEdge)
+        && texture.options.magnification != egui::TextureFilter::Nearest;
+    // Fixed point stays inside i32 while the texture coordinates do.
+    let limit = 16384.0;
+    let sx = uv.x * texture.fsize.x - 0.5;
+    let sy = uv.y * texture.fsize.y - 0.5;
+    let dsx = uv_step.x * texture.fsize.x;
+    let dsy = uv_step.y * texture.fsize.y;
+    let last = (n - 1) as f32;
+    let in_range = |v: f32, step: f32| v.abs() < limit && (v + step * last).abs() < limit;
+    if !clamped || !in_range(sx, dsx) || !in_range(sy, dsy) {
+        let mut uv = uv;
+        for pixel in dst.iter_mut() {
+            let src = texture.sample_bilinear(uv);
+            let src = if white {
+                src
+            } else {
+                mul_u8x4(tint32, u32::from_ne_bytes(src)).to_ne_bytes()
+            };
+            *pixel = if blend { blend_over(src, *pixel) } else { src };
+            uv += uv_step;
+        }
+        return;
+    }
+
+    const ONE: f32 = 65536.0;
+    let mut fx = (sx * ONE) as i32;
+    let mut fy = (sy * ONE) as i32;
+    let (dfx, dfy) = ((dsx * ONE) as i32, (dsy * ONE) as i32);
+    let (wext, hext) = (texture.width_extent, texture.height_extent);
+    let width = texture.width;
+    let data = texture.data.as_slice();
+    for pixel in dst.iter_mut() {
+        let x0 = fx >> 16;
+        let y0 = fy >> 16;
+        let wx = ((fx >> 8) & 0xFF) as u32;
+        let wy = ((fy >> 8) & 0xFF) as u32;
+        let x0c = x0.clamp(0, wext) as usize;
+        let x1c = (x0 + 1).clamp(0, wext) as usize;
+        let row0 = y0.clamp(0, hext) as usize * width;
+        let row1 = (y0 + 1).clamp(0, hext) as usize * width;
+        let p = |i: usize| u32::from_ne_bytes(data[i]);
+        let top = lerp_u8x4(p(row0 + x0c), p(row0 + x1c), wx);
+        let bottom = lerp_u8x4(p(row1 + x0c), p(row1 + x1c), wx);
+        let mut src = lerp_u8x4(top, bottom, wy);
+        if !white {
+            src = mul_u8x4(tint32, src);
+        }
+        let src = src.to_ne_bytes();
+        *pixel = if blend { blend_over(src, *pixel) } else { src };
+        fx += dfx;
+        fy += dfy;
+    }
+}
+
+/// Premultiplied source over destination, matching `SelectedImpl::egui_blend_u8`.
+#[inline(always)]
+fn blend_over(src: [u8; 4], dst: [u8; 4]) -> [u8; 4] {
+    crate::color::GenericImpl.egui_blend_u8(src, dst)
 }

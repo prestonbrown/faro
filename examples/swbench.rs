@@ -61,41 +61,63 @@ fn main() {
     let mut max_diff = 0u8;
     let mut sum_diff = 0u64;
     let mut diff_frames = 0u64;
+    let mut ref_times: Vec<f64> = Vec::new();
     let mut times: Vec<(f64, f64)> = Vec::new();
     let compare = std::env::var_os("COMPARE").is_some();
-    let mut frame =
-        |gui: &mut Gui, pixels: &mut Vec<[u8; 4]>, max_diff: &mut u8, sum_diff: &mut u64, diff_frames: &mut u64| {
-            let t0 = Instant::now();
-            let (delta, prims) = gui.get_output(w as f32, h as f32, scale);
-            let t1 = Instant::now();
-            pixels.fill([0; 4]);
-            let mut buf = BufferMutRef::new(pixels, pw, ph);
-            sw.render(&mut buf, &prims, &delta, scale);
-            let t2 = Instant::now();
-            if compare {
-                ref_pixels.fill([0; 4]);
-                let mut rbuf = upstream::BufferMutRef::new(&mut ref_pixels, pw, ph);
-                reference.render(&mut rbuf, &prims, &delta, scale);
-                for (a, b) in pixels.iter().zip(ref_pixels.iter()) {
-                    for c in 0..4 {
-                        let d = a[c].abs_diff(b[c]);
-                        *max_diff = (*max_diff).max(d);
-                        *sum_diff += d as u64;
-                    }
+    let mut frame = |gui: &mut Gui,
+                     pixels: &mut Vec<[u8; 4]>,
+                     max_diff: &mut u8,
+                     sum_diff: &mut u64,
+                     diff_frames: &mut u64,
+                     ref_times: &mut Vec<f64>| {
+        let t0 = Instant::now();
+        let (delta, prims) = gui.get_output(w as f32, h as f32, scale);
+        let t1 = Instant::now();
+        pixels.fill([0; 4]);
+        let mut buf = BufferMutRef::new(pixels, pw, ph);
+        sw.render(&mut buf, &prims, &delta, scale);
+        let t2 = Instant::now();
+        if compare {
+            ref_pixels.fill([0; 4]);
+            let mut rbuf = upstream::BufferMutRef::new(&mut ref_pixels, pw, ph);
+            let r0 = Instant::now();
+            reference.render(&mut rbuf, &prims, &delta, scale);
+            ref_times.push(r0.elapsed().as_secs_f64() * 1e3);
+            for (a, b) in pixels.iter().zip(ref_pixels.iter()) {
+                for c in 0..4 {
+                    let d = a[c].abs_diff(b[c]);
+                    *max_diff = (*max_diff).max(d);
+                    *sum_diff += d as u64;
                 }
-                *diff_frames += 1;
             }
-            (t1 - t0, t2 - t1)
-        };
+            *diff_frames += 1;
+        }
+        (t1 - t0, t2 - t1)
+    };
     // Settle the opening animation and warm the caches.
     for _ in 0..30 {
-        frame(&mut gui, &mut pixels, &mut max_diff, &mut sum_diff, &mut diff_frames);
+        frame(
+            &mut gui,
+            &mut pixels,
+            &mut max_diff,
+            &mut sum_diff,
+            &mut diff_frames,
+            &mut ref_times,
+        );
         std::thread::sleep(Duration::from_millis(16));
     }
-    for _ in 0..6 {
+    let steps: usize = std::env::var("STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
+    for _ in 0..steps {
         gui.select_next_item();
         while gui.needs_repaint() || gui.is_animating() {
-            let (a, b) = frame(&mut gui, &mut pixels, &mut max_diff, &mut sum_diff, &mut diff_frames);
+            let (a, b) = frame(
+                &mut gui,
+                &mut pixels,
+                &mut max_diff,
+                &mut sum_diff,
+                &mut diff_frames,
+                &mut ref_times,
+            );
             times.push((a.as_secs_f64() * 1e3, b.as_secs_f64() * 1e3));
             std::thread::sleep(Duration::from_millis(16));
         }
@@ -118,6 +140,21 @@ fn main() {
         pct(&mut tot, 1.0)
     );
     if compare {
+        let (mut x0, mut y0, mut x1, mut y1, mut count) = (usize::MAX, usize::MAX, 0, 0, 0);
+        for (i, (a, b)) in pixels.iter().zip(ref_pixels.iter()).enumerate() {
+            if (0..4).any(|c| a[c].abs_diff(b[c]) > 8) {
+                let (x, y) = (i % pw, i / pw);
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+                count += 1;
+            }
+        }
+        println!("last frame: {count} pixels differ by more than 8, within x {x0}..{x1} y {y0}..{y1}");
+        ref_times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        println!(
+            "upstream raster med {:.1} p95 {:.1}",
+            ref_times[ref_times.len() / 2],
+            ref_times[ref_times.len() * 95 / 100]
+        );
         println!(
             "vs upstream over {} frames: max channel diff {}, mean {:.4}",
             diff_frames,

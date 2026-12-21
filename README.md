@@ -186,6 +186,16 @@ packaging/package.sh  # build dist/faro-x86_64-linux.tar.gz and dist/faro_<versi
 
 Releases: bump `version` under `[workspace.package]` in `Cargo.toml`, commit, and push a `v<version>` tag. The release workflow runs the tests, builds both packages and attaches them to a GitHub release.
 
+## Third-party code
+
+`vendor/egui_software_backend` is the [egui_software_backend](https://github.com/DGriffin91/egui_software_backend) 0.0.3 crate by DGriffin91, licensed MIT OR Apache-2.0; both license files are kept in that folder. It carries local changes:
+
+- Textured triangles and scaled rects sample in 16.16 fixed point with packed 8-bit lerps, and use an SSE2 four-texel blend inside the texture.
+- Textures are sampled at exact pixel centers, and texture coordinates come from exact edge weights.
+- Opaque pixels skip the destination read.
+- Rasterizing splits by primitive and tile row on a rayon thread pool.
+- The winit backend, examples and tests of the original are removed, and the code is formatted with Faro's rustfmt settings.
+
 ## Credits
 
 Faro began as a port of [alttabway](https://github.com/radiantly/alttabway) by radiantly, a switcher for Hyprland and Sway. It is licensed under the LGPL-3.0, like alttabway. See [LICENSE](LICENSE).

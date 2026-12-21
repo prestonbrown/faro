@@ -2,7 +2,7 @@ use std::{fmt::Debug, time::Instant};
 
 use crate::{
     config_worker::Config,
-    draw::{Fill, warped_outline, warped_rounded_rect},
+    draw::{Fill, Grid, warped_outline, warped_rounded_rect},
     gui_state::{
         Activation, ClosedWindow, Entry, FanCard, GuiState, Item, LayoutResult, PinnedApp, Section, ToolbarAction,
         ToolbarButton, carousel_card, fan_card, find_match, metrics, same_app, stage_focus_offset,

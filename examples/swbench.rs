@@ -1,11 +1,31 @@
 //! Times the software renderer without a compositor: `swbench WIDTH SCALE STYLE [PNG]`
 //! lays out 12 synthetic windows for a monitor WIDTH points wide, steps the selection
 //! six times and prints per-frame times in milliseconds.
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
 use egui_software_backend_upstream as upstream;
 use faro::{config_worker::Config, gui::Gui, ipc::Style};
+
+/// CPU time of this thread, so other load on the machine does not count.
+#[derive(Clone, Copy)]
+struct Cpu(f64);
+
+impl Cpu {
+    fn now() -> Self {
+        let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+        Cpu(ts.tv_sec as f64 + ts.tv_nsec as f64 * 1e-9)
+    }
+
+    fn since(self, earlier: Cpu) -> Duration {
+        Duration::from_secs_f64(self.0 - earlier.0)
+    }
+
+    fn elapsed(self) -> Duration {
+        Cpu::now().since(self)
+    }
+}
 
 fn preview(seed: u32) -> Vec<u8> {
     let (w, h) = (640usize, 360usize);
@@ -27,8 +47,47 @@ fn preview(seed: u32) -> Vec<u8> {
     px
 }
 
+/// `swbench diff A.png B.png`: largest and mean channel difference.
+fn diff_images(a: &str, b: &str) {
+    let (a, b) = (image::open(a).unwrap().to_rgba8(), image::open(b).unwrap().to_rgba8());
+    assert_eq!(a.dimensions(), b.dimensions());
+    let (mut max, mut sum, mut over) = (0u8, 0u64, 0u64);
+    for (x, y) in a.as_raw().iter().zip(b.as_raw()) {
+        let d = x.abs_diff(*y);
+        max = max.max(d);
+        sum += d as u64;
+        over += (d > 8) as u64;
+    }
+    if let Some(out) = std::env::args().nth(4) {
+        let mut vis = image::RgbaImage::new(a.width(), a.height());
+        for (x, y, p) in a.enumerate_pixels() {
+            let q = b.get_pixel(x, y);
+            let d = (0..4).map(|c| p[c].abs_diff(q[c])).max().unwrap();
+            let v = p[0] / 4;
+            vis.put_pixel(
+                x,
+                y,
+                if d > 8 {
+                    image::Rgba([255, 0, 0, 255])
+                } else {
+                    image::Rgba([v, v, v, 255])
+                },
+            );
+        }
+        vis.save(out).unwrap();
+    }
+    println!(
+        "max channel diff {max}, mean {:.4}, {over} channels differ by more than 8",
+        sum as f64 / a.as_raw().len() as f64
+    );
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args[1] == "diff" {
+        diff_images(&args[2], &args[3]);
+        return;
+    }
     let monitor: u32 = args[1].parse().unwrap();
     let scale: f32 = args[2].parse().unwrap();
     let style = match args[3].as_str() {
@@ -54,7 +113,7 @@ fn main() {
     let (w, h, _) = gui.get_window_dimensions();
     let (pw, ph) = ((w as f32 * scale).round() as usize, (h as f32 * scale).round() as usize);
     eprintln!("window {w}x{h} points, buffer {pw}x{ph}");
-    let mut sw = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
+    let mut sw = EguiSoftwareRender::new(ColorFieldOrder::Bgra).with_caching(std::env::var_os("NOCACHE").is_none());
     let mut reference = upstream::EguiSoftwareRender::new(upstream::ColorFieldOrder::Bgra);
     let mut ref_pixels = vec![[0u8; 4]; pw * ph];
     let mut pixels = vec![[0u8; 4]; pw * ph];
@@ -70,17 +129,17 @@ fn main() {
                      sum_diff: &mut u64,
                      diff_frames: &mut u64,
                      ref_times: &mut Vec<f64>| {
-        let t0 = Instant::now();
+        let t0 = Cpu::now();
         let (delta, prims) = gui.get_output(w as f32, h as f32, scale);
-        let t1 = Instant::now();
+        let t1 = Cpu::now();
         pixels.fill([0; 4]);
         let mut buf = BufferMutRef::new(pixels, pw, ph);
         sw.render(&mut buf, &prims, &delta, scale);
-        let t2 = Instant::now();
+        let t2 = Cpu::now();
         if compare {
             ref_pixels.fill([0; 4]);
             let mut rbuf = upstream::BufferMutRef::new(&mut ref_pixels, pw, ph);
-            let r0 = Instant::now();
+            let r0 = Cpu::now();
             reference.render(&mut rbuf, &prims, &delta, scale);
             ref_times.push(r0.elapsed().as_secs_f64() * 1e3);
             for (a, b) in pixels.iter().zip(ref_pixels.iter()) {
@@ -92,10 +151,10 @@ fn main() {
             }
             *diff_frames += 1;
         }
-        (t1 - t0, t2 - t1)
+        (t1.since(t0), t2.since(t1))
     };
     // Settle the opening animation and warm the caches.
-    for _ in 0..30 {
+    for _ in 0..10 {
         frame(
             &mut gui,
             &mut pixels,

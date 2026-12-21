@@ -35,18 +35,33 @@ pub enum Fill {
     Texture { id: TextureId, uv: Rect, tint: Color32 },
 }
 
+/// Segments the straight middle of a warped mesh is cut into, across and down.
+/// The rounded corners always get their own lines. A mapping that keeps straight
+/// lines straight and evenly spaced (rotation, scale) needs one segment; one
+/// that bends spacing along an axis needs more across that axis.
+#[derive(Clone, Copy)]
+pub struct Grid {
+    pub columns: usize,
+    pub rows: usize,
+}
+
+impl Grid {
+    /// For affine mappings.
+    pub const FLAT: Grid = Grid { columns: 1, rows: 1 };
+
+    /// `columns` segments across, one down: the mapping scales y by a function
+    /// of x only.
+    pub const fn across(columns: usize) -> Grid {
+        Grid { columns, rows: 1 }
+    }
+}
+
 /// A rounded rect `local` (in card coordinates) mapped through `map`,
-/// subdivided so perspective mappings stay close to correct.
-pub fn warped_rounded_rect(
-    local: Rect,
-    radius: f32,
-    fill: Fill,
-    map: &dyn Fn(Pos2) -> Pos2,
-    subdivisions: usize,
-) -> Mesh {
+/// subdivided by `grid` so non-affine mappings stay close to correct.
+pub fn warped_rounded_rect(local: Rect, radius: f32, fill: Fill, map: &dyn Fn(Pos2) -> Pos2, grid: Grid) -> Mesh {
     let size = local.size();
-    let xs = grid_lines(size.x, radius, subdivisions);
-    let ys = grid_lines(size.y, radius, (subdivisions / 2).max(1));
+    let xs = grid_lines(size.x, radius, grid.columns);
+    let ys = grid_lines(size.y, radius, grid.rows);
     let (texture, uv_rect, color) = match fill {
         Fill::Solid(color) => (TextureId::default(), Rect::from_min_max(WHITE_UV, WHITE_UV), color),
         Fill::Texture { id, uv, tint } => (id, uv, tint),
@@ -113,9 +128,33 @@ mod tests {
     #[test]
     fn identity_mapping_covers_the_rect() {
         let rect = Rect::from_min_size(pos2(10.0, 20.0), Vec2::new(100.0, 50.0));
-        let mesh = warped_rounded_rect(rect, 8.0, Fill::Solid(Color32::WHITE), &|p| p, 8);
+        let mesh = warped_rounded_rect(
+            rect,
+            8.0,
+            Fill::Solid(Color32::WHITE),
+            &|p| p,
+            Grid { columns: 8, rows: 4 },
+        );
         let bounds = mesh.calc_bounds();
         assert!((bounds.min - rect.min).length() < 0.01 && (bounds.max - rect.max).length() < 0.01);
         assert!(mesh.is_valid());
+    }
+
+    #[test]
+    fn a_flat_grid_covers_the_same_area_with_fewer_triangles() {
+        let rect = Rect::from_min_size(pos2(10.0, 20.0), Vec2::new(100.0, 50.0));
+        let rotate = |p: Pos2| pos2(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8);
+        let fine = warped_rounded_rect(
+            rect,
+            8.0,
+            Fill::Solid(Color32::WHITE),
+            &rotate,
+            Grid { columns: 16, rows: 8 },
+        );
+        let flat = warped_rounded_rect(rect, 8.0, Fill::Solid(Color32::WHITE), &rotate, Grid::FLAT);
+        assert!(flat.indices.len() < fine.indices.len() / 2);
+        assert!((flat.calc_bounds().min - fine.calc_bounds().min).length() < 0.01);
+        assert!((flat.calc_bounds().max - fine.calc_bounds().max).length() < 0.01);
+        assert!(flat.is_valid());
     }
 }

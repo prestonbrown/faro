@@ -414,6 +414,10 @@ fn render_pool() -> anyhow::Result<rayon::ThreadPool> {
     let threads = std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(MAX_RENDER_THREADS);
+    spawn_pool(threads)
+}
+
+fn spawn_pool(threads: usize) -> anyhow::Result<rayon::ThreadPool> {
     Ok(rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .stack_size(512 * 1024)
@@ -440,6 +444,36 @@ impl SoftwareRenderer {
     }
 }
 
+impl SoftwareRenderer {
+    /// Builds the raster pool once per show. When threads cannot be spawned the frame is drawn on the
+    /// calling thread instead.
+    fn ensure_pool(&mut self, spawn: impl FnOnce() -> anyhow::Result<rayon::ThreadPool>) {
+        if self.pool.is_some() {
+            return;
+        }
+        match spawn() {
+            Ok(pool) => self.pool = Some(pool),
+            Err(err) => tracing::warn!("cannot start raster threads, drawing on one thread: {err}"),
+        }
+    }
+}
+
+/// Draws one frame, on `pool` when there is one and on the calling thread otherwise. Both apply the
+/// frame's texture changes.
+fn draw_frame(
+    pool: Option<&rayon::ThreadPool>,
+    sw_render: &mut EguiSoftwareRender,
+    buffer: &mut BufferMutRef,
+    primitives: &[egui::ClippedPrimitive],
+    textures_delta: &egui::TexturesDelta,
+    scale: f32,
+) {
+    match pool {
+        Some(pool) => pool.install(|| sw_render.render(buffer, primitives, textures_delta, scale)),
+        None => sw_render.render(buffer, primitives, textures_delta, scale),
+    }
+}
+
 impl Renderer for SoftwareRenderer {
     fn init_surface(
         &mut self,
@@ -452,7 +486,7 @@ impl Renderer for SoftwareRenderer {
         let (width, height) = physical_size(width, height, scale);
         tracing::debug!("creating {width}x{height} px buffer at scale {scale}");
         self.scale = scale;
-        self.pool = Some(render_pool()?);
+        self.ensure_pool(render_pool);
         self.buffer = wayland_client.create_buffer(width as i32, height as i32)?.into();
         tracing::debug!("created buffer");
         request_paint.send(())?;
@@ -486,16 +520,91 @@ impl Renderer for SoftwareRenderer {
 
             let sw_render = &mut self.sw_render;
             let scale = self.scale;
-            match &self.pool {
-                Some(pool) => {
-                    pool.install(|| sw_render.render(&mut buffer_ref, &clipped_primitives, &textures_delta, scale))
-                }
-                None => tracing::warn!("software render without a thread pool"),
-            }
+            draw_frame(
+                self.pool.as_ref(),
+                sw_render,
+                &mut buffer_ref,
+                &clipped_primitives,
+                &textures_delta,
+                scale,
+            );
         });
 
         wayland_client.update_surface_buffer(buffer);
         tracing::trace!("render complete!!");
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Color32, ColorImage, TextureId, epaint};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    /// A 4x4 frame holding one rect that samples the 1x1 white texture sent in the same frame's delta.
+    fn white_rect_frame() -> (Vec<egui::ClippedPrimitive>, egui::TexturesDelta) {
+        let id = TextureId::Managed(7);
+        let mut delta = egui::TexturesDelta::default();
+        let image = ColorImage::new([1, 1], vec![Color32::WHITE]);
+        delta
+            .set
+            .push((id, epaint::ImageDelta::full(image, egui::TextureOptions::NEAREST)));
+        let mut mesh = epaint::Mesh::with_texture(id);
+        let rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(4.0, 4.0));
+        let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        mesh.add_rect_with_uv(rect, uv, Color32::WHITE);
+        let prim = egui::ClippedPrimitive {
+            clip_rect: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(4.0, 4.0)),
+            primitive: epaint::Primitive::Mesh(mesh),
+        };
+        (vec![prim], delta)
+    }
+
+    fn draw(pool: Option<&rayon::ThreadPool>) -> Vec<[u8; 4]> {
+        let (prims, delta) = white_rect_frame();
+        let mut renderer = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
+        let mut pixels = vec![[0u8; 4]; 16];
+        let mut buffer = BufferMutRef::new(&mut pixels, 4, 4);
+        draw_frame(pool, &mut renderer, &mut buffer, &prims, &delta, 1.0);
+        pixels
+    }
+
+    #[test]
+    fn frame_without_a_pool_applies_texture_uploads() {
+        assert!(draw(None).iter().all(|p| *p == [255, 255, 255, 255]));
+    }
+
+    #[test]
+    fn frame_on_a_pool_matches_the_main_thread() {
+        let pool = spawn_pool(2).unwrap();
+        assert_eq!(draw(Some(&pool)), draw(None));
+    }
+
+    #[test]
+    fn failed_thread_spawn_leaves_no_pool_and_keeps_drawing() {
+        let mut renderer = SoftwareRenderer::new();
+        renderer.ensure_pool(|| anyhow::bail!("no threads"));
+        assert!(renderer.pool.is_none());
+    }
+
+    #[test]
+    fn pool_is_built_once_per_show() {
+        let spawns = Arc::new(AtomicUsize::new(0));
+        let mut renderer = SoftwareRenderer::new();
+        for _ in 0..3 {
+            let spawns = spawns.clone();
+            renderer.ensure_pool(move || {
+                spawns.fetch_add(1, Ordering::SeqCst);
+                spawn_pool(1)
+            });
+        }
+        assert_eq!(spawns.load(Ordering::SeqCst), 1);
+        renderer.pool.take();
+        renderer.ensure_pool(|| spawn_pool(1));
+        assert!(renderer.pool.is_some());
     }
 }

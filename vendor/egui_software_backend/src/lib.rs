@@ -1,6 +1,7 @@
 //! CPU software render backend for egui
 //!
 
+#![allow(clippy::all)] // vendored upstream style; Faro's lint set targets its own code
 #![allow(clippy::needless_doctest_main)]
 #![no_std]
 extern crate alloc;

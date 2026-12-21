@@ -304,10 +304,9 @@ impl Daemon {
         Daemon::run_loop(&mut daemon).await
     }
 
-    /// The renderer the configured backend and layout call for.
+    /// The renderer the configured backend calls for.
     fn wanted_backend(config_handle: &ConfigHandle) -> RenderBackend {
-        let config = config_handle.get_config();
-        config.render_backend.effective(config.style)
+        config_handle.get_config().render_backend.effective()
     }
 
     async fn run_loop(&mut self) -> anyhow::Result<()> {

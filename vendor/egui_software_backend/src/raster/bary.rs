@@ -98,13 +98,7 @@ impl SingleStepper {
         Some((ss_min, ss_max, sp_inv_area, stepper))
     }
 
-    pub fn new(
-        sp0: &I64Vec2,
-        sp1: &I64Vec2,
-        sp2: &I64Vec2,
-        sp_min_p: &I64Vec2,
-        subpix: i64,
-    ) -> Self {
+    pub fn new(sp0: &I64Vec2, sp1: &I64Vec2, sp2: &I64Vec2, sp_min_p: &I64Vec2, subpix: i64) -> Self {
         SingleStepper {
             step: [
                 SingleStep::new(sp1, sp2, sp_min_p, subpix),
@@ -124,8 +118,7 @@ impl SingleStepper {
     /// Check if the current step of the stepper is inside the triangle.
     pub fn inside_tri_pos_area(&self) -> bool {
         // None w are negative
-        let m =
-            (self.sp_weight[0] as u64) | (self.sp_weight[1] as u64) | (self.sp_weight[2] as u64);
+        let m = (self.sp_weight[0] as u64) | (self.sp_weight[1] as u64) | (self.sp_weight[2] as u64);
         (m & 0x8000_0000_0000_0000) == 0
     }
 

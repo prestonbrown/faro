@@ -88,21 +88,13 @@ macro_rules! dispatch_simd_impl {
     };
     ($available_impl:expr, |$simd_impl:ident| $body:expr) => {
         match $available_impl {
-            $crate::color::AvailableImpl::Generic(i) => {
-                i.dispatch(|$simd_impl: $crate::color::GenericImpl| $body)
-            }
+            $crate::color::AvailableImpl::Generic(i) => i.dispatch(|$simd_impl: $crate::color::GenericImpl| $body),
             #[cfg(all(target_arch = "x86_64", feature = "std"))]
-            $crate::color::AvailableImpl::Sse41(i) => {
-                i.dispatch(|$simd_impl: $crate::color::sse41::Sse41Impl| $body)
-            }
+            $crate::color::AvailableImpl::Sse41(i) => i.dispatch(|$simd_impl: $crate::color::sse41::Sse41Impl| $body),
             #[cfg(all(target_arch = "x86_64", feature = "std"))]
-            $crate::color::AvailableImpl::Avx2(i) => {
-                i.dispatch(|$simd_impl: $crate::color::avx2::Avx2Impl| $body)
-            }
+            $crate::color::AvailableImpl::Avx2(i) => i.dispatch(|$simd_impl: $crate::color::avx2::Avx2Impl| $body),
             #[cfg(all(target_arch = "aarch64", feature = "std"))]
-            $crate::color::AvailableImpl::Neon(i) => {
-                i.dispatch(|$simd_impl: $crate::color::neon::NeonImpl| $body)
-            }
+            $crate::color::AvailableImpl::Neon(i) => i.dispatch(|$simd_impl: $crate::color::neon::NeonImpl| $body),
         }
     };
 }

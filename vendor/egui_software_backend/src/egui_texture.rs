@@ -52,9 +52,7 @@ impl EguiTexture {
     #[allow(dead_code)]
     pub fn sample_nearest(&self, uv: Vec2) -> [u8; 4] {
         let ss_x = ((uv.x * self.fsize.x) as i32).max(0).min(self.width_extent);
-        let ss_y = ((uv.y * self.fsize.y) as i32)
-            .max(0)
-            .min(self.height_extent);
+        let ss_y = ((uv.y * self.fsize.y) as i32).max(0).min(self.height_extent);
         self.data[ss_x as usize + ss_y as usize * self.width]
     }
 

@@ -21,8 +21,7 @@ pub fn draw_egui_mesh<const SUBPIX_BITS: i32>(
     vert_offset: Vec2,
     allow_raster_opt: bool,
     convert_tris_to_rects: bool,
-    #[cfg(all(feature = "raster_stats", not(feature = "rayon")))]
-    stats: &mut crate::stats::RasterStats,
+    #[cfg(all(feature = "raster_stats", not(feature = "rayon")))] stats: &mut crate::stats::RasterStats,
 ) {
     crate::dispatch_simd_impl!(simd_impl, |simd_impl| draw_egui_mesh_impl::<SUBPIX_BITS>(
         simd_impl,
@@ -48,8 +47,7 @@ fn draw_egui_mesh_impl<const SUBPIX_BITS: i32>(
     vert_offset: Vec2,
     allow_raster_opt: bool,
     convert_tris_to_rects: bool,
-    #[cfg(all(feature = "raster_stats", not(feature = "rayon")))]
-    stats: &mut crate::stats::RasterStats,
+    #[cfg(all(feature = "raster_stats", not(feature = "rayon")))] stats: &mut crate::stats::RasterStats,
 ) {
     if mesh.vertices.is_empty() || mesh.indices.is_empty() {
         return;
@@ -115,11 +113,7 @@ fn draw_egui_mesh_impl<const SUBPIX_BITS: i32>(
                 u8x4_to_vec4(&color1_u8x4),
                 u8x4_to_vec4(&color2_u8x4),
             ],
-            [
-                tri[0].pos.to_vec2(),
-                tri[1].pos.to_vec2(),
-                tri[2].pos.to_vec2(),
-            ],
+            [tri[0].pos.to_vec2(), tri[1].pos.to_vec2(), tri[2].pos.to_vec2()],
             [
                 vec2(tri[0].uv.x, tri[0].uv.y),
                 vec2(tri[1].uv.x, tri[1].uv.y),
@@ -194,9 +188,8 @@ fn draw_egui_mesh_impl<const SUBPIX_BITS: i32>(
                     }
 
                     if !vert_uvs_vary {
-                        let tri2_uvs_match = tri[0].uv == tri2[0].uv
-                            && tri[0].uv == tri2[1].uv
-                            && tri[0].uv == tri2[2].uv;
+                        let tri2_uvs_match =
+                            tri[0].uv == tri2[0].uv && tri[0].uv == tri2[1].uv && tri[0].uv == tri2[2].uv;
                         vert_uvs_vary = vert_uvs_vary && tri2_uvs_match;
                     }
 
@@ -293,12 +286,7 @@ pub fn egui_orient2df(a: &Pos2, b: &Pos2, c: &Pos2) -> f32 {
     (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
 }
 
-fn tri_verts_match_corners(
-    tri_min: Vec2,
-    tri_max: Vec2,
-    tri: [Vertex; 3],
-    tri2: [Vertex; 3],
-) -> bool {
+fn tri_verts_match_corners(tri_min: Vec2, tri_max: Vec2, tri: [Vertex; 3], tri2: [Vertex; 3]) -> bool {
     #[inline(always)]
     fn close(a: f32, b: f32) -> bool {
         //(a - b).abs() <= 0.1

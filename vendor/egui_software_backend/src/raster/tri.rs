@@ -22,9 +22,7 @@ pub fn draw_tri<const SUBPIX_BITS: i32>(
     #[constify] alpha_blend: bool,
 ) {
     simd_impl.dispatch(|simd_impl| {
-        draw_tri_impl::<SUBPIX_BITS, vert_col_vary, vert_uvs_vary, alpha_blend>(
-            simd_impl, buffer, texture, draw,
-        )
+        draw_tri_impl::<SUBPIX_BITS, vert_col_vary, vert_uvs_vary, alpha_blend>(simd_impl, buffer, texture, draw)
     })
 }
 

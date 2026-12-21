@@ -128,12 +128,7 @@ impl Vec4 {
     /// Set `x`, `y`, `z`, `w` to the same value.
     #[inline(always)]
     pub const fn splat(v: f32) -> Self {
-        Self {
-            x: v,
-            y: v,
-            z: v,
-            w: v,
-        }
+        Self { x: v, y: v, z: v, w: v }
     }
 
     /// Safe normalize: returns zero if input is zero.
@@ -163,23 +158,13 @@ impl Vec4 {
     #[must_use]
     #[inline(always)]
     pub fn floor(self) -> Self {
-        vec4(
-            self.x.floor(),
-            self.y.floor(),
-            self.z.floor(),
-            self.w.floor(),
-        )
+        vec4(self.x.floor(), self.y.floor(), self.z.floor(), self.w.floor())
     }
 
     #[must_use]
     #[inline(always)]
     pub fn round(self) -> Self {
-        vec4(
-            self.x.round(),
-            self.y.round(),
-            self.z.round(),
-            self.w.round(),
-        )
+        vec4(self.x.round(), self.y.round(), self.z.round(), self.w.round())
     }
 
     #[must_use]
@@ -522,11 +507,7 @@ impl fmt::Debug for Vec4 {
                 precision, self.x, self.y, self.z, self.w
             )
         } else {
-            write!(
-                f,
-                "[{:.1} {:.1} {:.1} {:.1}]",
-                self.x, self.y, self.z, self.w
-            )
+            write!(f, "[{:.1} {:.1} {:.1} {:.1}]", self.x, self.y, self.z, self.w)
         }
     }
 }

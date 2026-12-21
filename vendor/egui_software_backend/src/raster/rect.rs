@@ -14,9 +14,7 @@ pub fn draw_rect(
     #[constify] alpha_blend: bool,
 ) {
     simd_impl.dispatch(|simd_impl| {
-        draw_rect_impl::<vert_col_vary, vert_uvs_vary, alpha_blend>(
-            simd_impl, buffer, texture, draw,
-        )
+        draw_rect_impl::<vert_col_vary, vert_uvs_vary, alpha_blend>(simd_impl, buffer, texture, draw)
     })
 }
 
@@ -52,14 +50,9 @@ fn draw_rect_impl<const vert_col_vary: bool, const vert_uvs_vary: bool, const al
     if !vert_uvs_vary && !vert_col_vary {
         for y in min_y..max_y {
             if alpha_blend {
-                simd_impl.egui_blend_u8_slice_one_src(
-                    const_tri_color_u8x4,
-                    buffer.get_mut_span(min_x, max_x, y),
-                );
+                simd_impl.egui_blend_u8_slice_one_src(const_tri_color_u8x4, buffer.get_mut_span(min_x, max_x, y));
             } else {
-                buffer
-                    .get_mut_span(min_x, max_x, y)
-                    .fill(const_tri_color_u8x4);
+                buffer.get_mut_span(min_x, max_x, y).fill(const_tri_color_u8x4);
             }
         }
     } else {
@@ -86,14 +79,12 @@ fn draw_rect_impl<const vert_col_vary: bool, const vert_uvs_vary: bool, const al
             let steps_off_from_1px = (ss_step - Vec2::ONE).abs();
             let eps = 0.01;
             let steps_are_1px = steps_off_from_1px.x < eps && steps_off_from_1px.y < eps;
-            let start_on_texture_px_center =
-                dist_from_px_center.x < eps && dist_from_px_center.y < eps;
+            let start_on_texture_px_center = dist_from_px_center.x < eps && dist_from_px_center.y < eps;
 
             steps_are_1px && start_on_texture_px_center
         };
 
-        let no_texture_wrap_or_overflow =
-            (ts_max.x as usize) < texture.width && (ts_max.y as usize) < texture.height;
+        let no_texture_wrap_or_overflow = (ts_max.x as usize) < texture.width && (ts_max.y as usize) < texture.height;
 
         if use_nearest_sampling && no_texture_wrap_or_overflow {
             // Can just directly blend the texture over the dst buffer, no need to sample with uv

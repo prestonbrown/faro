@@ -399,10 +399,26 @@ impl Renderer for WgpuRenderer {
     }
 }
 
+/// Threads that rasterize a frame. Drawing is split by primitive and by tile row, so more threads
+/// shorten frames until the cards run out of work; the pool exists only while the switcher is shown.
+const MAX_RENDER_THREADS: usize = 4;
+
 pub struct SoftwareRenderer {
     buffer: Option<Buffer>,
     scale: f32,
     sw_render: EguiSoftwareRender,
+    pool: Option<rayon::ThreadPool>,
+}
+
+fn render_pool() -> anyhow::Result<rayon::ThreadPool> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(MAX_RENDER_THREADS);
+    Ok(rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .stack_size(512 * 1024)
+        .thread_name(|index| format!("faro-raster-{index}"))
+        .build()?)
 }
 
 impl Default for SoftwareRenderer {
@@ -419,6 +435,7 @@ impl SoftwareRenderer {
             buffer: None,
             scale: 1.0,
             sw_render,
+            pool: None,
         }
     }
 }
@@ -435,6 +452,7 @@ impl Renderer for SoftwareRenderer {
         let (width, height) = physical_size(width, height, scale);
         tracing::debug!("creating {width}x{height} px buffer at scale {scale}");
         self.scale = scale;
+        self.pool = Some(render_pool()?);
         self.buffer = wayland_client.create_buffer(width as i32, height as i32)?.into();
         tracing::debug!("created buffer");
         request_paint.send(())?;
@@ -443,6 +461,7 @@ impl Renderer for SoftwareRenderer {
 
     fn destroy_surface(&mut self, _: &mut WaylandClient) -> anyhow::Result<()> {
         self.buffer.take();
+        self.pool.take();
         Ok(())
     }
 
@@ -465,8 +484,14 @@ impl Renderer for SoftwareRenderer {
             let (pixelbuf, _): (&mut [[u8; 4]], &mut [u8]) = pixels.as_chunks_mut();
             let mut buffer_ref = BufferMutRef::new(pixelbuf, width as usize, height as usize);
 
-            self.sw_render
-                .render(&mut buffer_ref, &clipped_primitives, &textures_delta, self.scale);
+            let sw_render = &mut self.sw_render;
+            let scale = self.scale;
+            match &self.pool {
+                Some(pool) => {
+                    pool.install(|| sw_render.render(&mut buffer_ref, &clipped_primitives, &textures_delta, scale))
+                }
+                None => tracing::warn!("software render without a thread pool"),
+            }
         });
 
         wayland_client.update_surface_buffer(buffer);

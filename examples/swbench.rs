@@ -7,6 +7,7 @@
 //! - `COMPARE=1` also renders every frame with the unmodified upstream renderer and reports the pixel difference.
 //! - `NOCACHE=1` turns the primitive cache off.
 //! - `STEPS=n` changes the number of selection steps.
+//! - `THREADS=n` renders on a pool of n threads and times frames on the wall clock.
 //!
 //! `swbench diff A.png B.png [OUT.png]` prints the largest and mean channel difference of two images and
 //! writes a map of the pixels that differ by more than 8.
@@ -23,7 +24,13 @@ struct Cpu(f64);
 impl Cpu {
     fn now() -> Self {
         let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+        // Worker threads do not count in thread CPU time, so a threaded run is timed on the wall clock.
+        let clock = if std::env::var_os("THREADS").is_some() {
+            libc::CLOCK_MONOTONIC
+        } else {
+            libc::CLOCK_THREAD_CPUTIME_ID
+        };
+        unsafe { libc::clock_gettime(clock, &mut ts) };
         Cpu(ts.tv_sec as f64 + ts.tv_nsec as f64 * 1e-9)
     }
 
@@ -99,6 +106,7 @@ struct Bench {
     renderer: EguiSoftwareRender,
     pixels: Vec<[u8; 4]>,
     upstream: Option<(upstream::EguiSoftwareRender, Vec<[u8; 4]>)>,
+    pool: Option<rayon::ThreadPool>,
     clock: Instant,
     ui_ms: Vec<f64>,
     raster_ms: Vec<f64>,
@@ -119,7 +127,10 @@ impl Bench {
         let t1 = Cpu::now();
         self.pixels.fill([0; 4]);
         let mut buffer = BufferMutRef::new(&mut self.pixels, pw, ph);
-        self.renderer.render(&mut buffer, &prims, &delta, self.scale);
+        match &self.pool {
+            Some(pool) => pool.install(|| self.renderer.render(&mut buffer, &prims, &delta, self.scale)),
+            None => self.renderer.render(&mut buffer, &prims, &delta, self.scale),
+        }
         let t2 = Cpu::now();
         if record {
             self.ui_ms.push(t1.ms_since(t0));
@@ -190,6 +201,12 @@ fn main() {
                 upstream::EguiSoftwareRender::new(upstream::ColorFieldOrder::Bgra),
                 vec![[0; 4]; size.0 * size.1],
             )
+        }),
+        pool: std::env::var("THREADS").ok().map(|n| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(n.parse().unwrap())
+                .build()
+                .unwrap()
         }),
         clock: Instant::now(),
         ui_ms: Vec::new(),

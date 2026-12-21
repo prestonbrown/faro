@@ -1,0 +1,21 @@
+[package]
+name = "egui_software_backend"
+version = "0.0.3"
+edition = "2024"
+description = "A CPU software render backend for egui, vendored from upstream 0.0.3 with a faster textured-triangle path."
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/DGriffin91/egui_software_backend"
+
+[features]
+default = ["std"]
+log = ["dep:log"]
+raster_stats = ["std"]
+rayon = ["dep:rayon"]
+std = []
+
+[dependencies]
+constify = "0.0.1"
+egui = { version = "0.34", default-features = false }
+log = { version = "0.4", optional = true }
+rayon = { version = "1.11.0", optional = true }
+strength_reduce = "0.2.4"

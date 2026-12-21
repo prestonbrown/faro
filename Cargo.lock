@@ -1808,6 +1808,17 @@ dependencies = [
 [[package]]
 name = "egui_software_backend"
 version = "0.0.3"
+dependencies = [
+ "constify",
+ "egui",
+ "log",
+ "rayon",
+ "strength_reduce",
+]
+
+[[package]]
+name = "egui_software_backend"
+version = "0.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b8ca3a47168e93a5cca79b7cb830817acaf07ebc1f8756aa368a6b2d6250f6ae"
 dependencies = [
@@ -2012,7 +2023,8 @@ dependencies = [
  "cosmic-protocols 0.2.0 (git+https://github.com/pop-os/cosmic-protocols?rev=7410f60)",
  "egui",
  "egui-wgpu",
- "egui_software_backend",
+ "egui_software_backend 0.0.3",
+ "egui_software_backend 0.0.3 (registry+https://github.com/rust-lang/crates.io-index)",
  "fast_image_resize",
  "futures-util",
  "image",

@@ -1,7 +1,16 @@
-//! Times the software renderer without a compositor: `swbench WIDTH SCALE STYLE [PNG]`
-//! lays out 12 synthetic windows for a monitor WIDTH points wide, steps the selection
-//! six times and prints per-frame times in milliseconds.
-use std::time::Duration;
+//! Times the software renderer without a compositor.
+//!
+//! `swbench MONITOR_WIDTH SCALE fan|carousel|grid [OUT.png]` lays out 12 synthetic windows for a monitor
+//! MONITOR_WIDTH points wide, steps the selection six times on a fixed 60 Hz animation clock and prints the
+//! CPU time per frame in milliseconds. Environment:
+//!
+//! - `COMPARE=1` also renders every frame with the unmodified upstream renderer and reports the pixel difference.
+//! - `NOCACHE=1` turns the primitive cache off.
+//! - `STEPS=n` changes the number of selection steps.
+//!
+//! `swbench diff A.png B.png [OUT.png]` prints the largest and mean channel difference of two images and
+//! writes a map of the pixels that differ by more than 8.
+use std::time::{Duration, Instant};
 
 use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
 use egui_software_backend_upstream as upstream;
@@ -18,12 +27,8 @@ impl Cpu {
         Cpu(ts.tv_sec as f64 + ts.tv_nsec as f64 * 1e-9)
     }
 
-    fn since(self, earlier: Cpu) -> Duration {
-        Duration::from_secs_f64(self.0 - earlier.0)
-    }
-
-    fn elapsed(self) -> Duration {
-        Cpu::now().since(self)
+    fn ms_since(self, earlier: Cpu) -> f64 {
+        (self.0 - earlier.0) * 1e3
     }
 }
 
@@ -47,7 +52,11 @@ fn preview(seed: u32) -> Vec<u8> {
     px
 }
 
-/// `swbench diff A.png B.png`: largest and mean channel difference.
+fn percentile(values: &mut [f64], p: f64) -> f64 {
+    values.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    values[((values.len() as f64 * p) as usize).min(values.len() - 1)]
+}
+
 fn diff_images(a: &str, b: &str) {
     let (a, b) = (image::open(a).unwrap().to_rgba8(), image::open(b).unwrap().to_rgba8());
     assert_eq!(a.dimensions(), b.dimensions());
@@ -59,12 +68,12 @@ fn diff_images(a: &str, b: &str) {
         over += (d > 8) as u64;
     }
     if let Some(out) = std::env::args().nth(4) {
-        let mut vis = image::RgbaImage::new(a.width(), a.height());
+        let mut map = image::RgbaImage::new(a.width(), a.height());
         for (x, y, p) in a.enumerate_pixels() {
             let q = b.get_pixel(x, y);
             let d = (0..4).map(|c| p[c].abs_diff(q[c])).max().unwrap();
             let v = p[0] / 4;
-            vis.put_pixel(
+            map.put_pixel(
                 x,
                 y,
                 if d > 8 {
@@ -74,12 +83,66 @@ fn diff_images(a: &str, b: &str) {
                 },
             );
         }
-        vis.save(out).unwrap();
+        map.save(out).unwrap();
     }
     println!(
         "max channel diff {max}, mean {:.4}, {over} channels differ by more than 8",
         sum as f64 / a.as_raw().len() as f64
     );
+}
+
+struct Bench {
+    gui: Gui,
+    points: (f32, f32),
+    scale: f32,
+    size: (usize, usize),
+    renderer: EguiSoftwareRender,
+    pixels: Vec<[u8; 4]>,
+    upstream: Option<(upstream::EguiSoftwareRender, Vec<[u8; 4]>)>,
+    clock: Instant,
+    ui_ms: Vec<f64>,
+    raster_ms: Vec<f64>,
+    upstream_ms: Vec<f64>,
+    max_diff: u8,
+    sum_diff: u64,
+    compared: u64,
+}
+
+impl Bench {
+    /// Renders one frame 1/60 s after the last; returns false once the animation is at rest.
+    fn frame(&mut self, record: bool) {
+        self.clock += Duration::from_micros(16_667);
+        let (w, h) = self.points;
+        let (pw, ph) = self.size;
+        let t0 = Cpu::now();
+        let (delta, prims) = self.gui.get_output_at(self.clock, w, h, self.scale);
+        let t1 = Cpu::now();
+        self.pixels.fill([0; 4]);
+        let mut buffer = BufferMutRef::new(&mut self.pixels, pw, ph);
+        self.renderer.render(&mut buffer, &prims, &delta, self.scale);
+        let t2 = Cpu::now();
+        if record {
+            self.ui_ms.push(t1.ms_since(t0));
+            self.raster_ms.push(t2.ms_since(t1));
+        }
+        if let Some((renderer, pixels)) = &mut self.upstream {
+            pixels.fill([0; 4]);
+            let mut buffer = upstream::BufferMutRef::new(pixels, pw, ph);
+            let r0 = Cpu::now();
+            renderer.render(&mut buffer, &prims, &delta, self.scale);
+            if record {
+                self.upstream_ms.push(Cpu::now().ms_since(r0));
+            }
+            for (a, b) in self.pixels.iter().zip(pixels.iter()) {
+                for c in 0..4 {
+                    let d = a[c].abs_diff(b[c]);
+                    self.max_diff = self.max_diff.max(d);
+                    self.sum_diff += d as u64;
+                }
+            }
+            self.compared += 1;
+        }
+    }
 }
 
 fn main() {
@@ -95,11 +158,11 @@ fn main() {
         "carousel" => Style::Carousel,
         _ => Style::Grid,
     };
-    let rt = tokio::runtime::Builder::new_current_thread()
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-    let _guard = rt.enter();
+    let _guard = runtime.enter();
     let mut gui = Gui::new(&Config::default());
     for id in 0..12u32 {
         gui.add_item(id);
@@ -111,121 +174,73 @@ fn main() {
     gui.set_monitor_width(monitor);
     gui.reset_selected_item();
     let (w, h, _) = gui.get_window_dimensions();
-    let (pw, ph) = ((w as f32 * scale).round() as usize, (h as f32 * scale).round() as usize);
-    eprintln!("window {w}x{h} points, buffer {pw}x{ph}");
-    let mut sw = EguiSoftwareRender::new(ColorFieldOrder::Bgra).with_caching(std::env::var_os("NOCACHE").is_none());
-    let mut reference = upstream::EguiSoftwareRender::new(upstream::ColorFieldOrder::Bgra);
-    let mut ref_pixels = vec![[0u8; 4]; pw * ph];
-    let mut pixels = vec![[0u8; 4]; pw * ph];
-    let mut max_diff = 0u8;
-    let mut sum_diff = 0u64;
-    let mut diff_frames = 0u64;
-    let mut ref_times: Vec<f64> = Vec::new();
-    let mut times: Vec<(f64, f64)> = Vec::new();
+    let size = ((w as f32 * scale).round() as usize, (h as f32 * scale).round() as usize);
+    eprintln!("window {w}x{h} points, buffer {}x{}", size.0, size.1);
+
     let compare = std::env::var_os("COMPARE").is_some();
-    let mut frame = |gui: &mut Gui,
-                     pixels: &mut Vec<[u8; 4]>,
-                     max_diff: &mut u8,
-                     sum_diff: &mut u64,
-                     diff_frames: &mut u64,
-                     ref_times: &mut Vec<f64>| {
-        let t0 = Cpu::now();
-        let (delta, prims) = gui.get_output(w as f32, h as f32, scale);
-        let t1 = Cpu::now();
-        pixels.fill([0; 4]);
-        let mut buf = BufferMutRef::new(pixels, pw, ph);
-        sw.render(&mut buf, &prims, &delta, scale);
-        let t2 = Cpu::now();
-        if compare {
-            ref_pixels.fill([0; 4]);
-            let mut rbuf = upstream::BufferMutRef::new(&mut ref_pixels, pw, ph);
-            let r0 = Cpu::now();
-            reference.render(&mut rbuf, &prims, &delta, scale);
-            ref_times.push(r0.elapsed().as_secs_f64() * 1e3);
-            for (a, b) in pixels.iter().zip(ref_pixels.iter()) {
-                for c in 0..4 {
-                    let d = a[c].abs_diff(b[c]);
-                    *max_diff = (*max_diff).max(d);
-                    *sum_diff += d as u64;
-                }
-            }
-            *diff_frames += 1;
-        }
-        (t1.since(t0), t2.since(t1))
+    let mut bench = Bench {
+        gui,
+        points: (w as f32, h as f32),
+        scale,
+        size,
+        renderer: EguiSoftwareRender::new(ColorFieldOrder::Bgra).with_caching(std::env::var_os("NOCACHE").is_none()),
+        pixels: vec![[0; 4]; size.0 * size.1],
+        upstream: compare.then(|| {
+            (
+                upstream::EguiSoftwareRender::new(upstream::ColorFieldOrder::Bgra),
+                vec![[0; 4]; size.0 * size.1],
+            )
+        }),
+        clock: Instant::now(),
+        ui_ms: Vec::new(),
+        raster_ms: Vec::new(),
+        upstream_ms: Vec::new(),
+        max_diff: 0,
+        sum_diff: 0,
+        compared: 0,
     };
+
     // Settle the opening animation and warm the caches.
-    for _ in 0..10 {
-        frame(
-            &mut gui,
-            &mut pixels,
-            &mut max_diff,
-            &mut sum_diff,
-            &mut diff_frames,
-            &mut ref_times,
-        );
-        std::thread::sleep(Duration::from_millis(16));
+    for _ in 0..12 {
+        bench.frame(false);
     }
     let steps: usize = std::env::var("STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(6);
     for _ in 0..steps {
-        gui.select_next_item();
-        while gui.needs_repaint() || gui.is_animating() {
-            let (a, b) = frame(
-                &mut gui,
-                &mut pixels,
-                &mut max_diff,
-                &mut sum_diff,
-                &mut diff_frames,
-                &mut ref_times,
-            );
-            times.push((a.as_secs_f64() * 1e3, b.as_secs_f64() * 1e3));
-            std::thread::sleep(Duration::from_millis(16));
+        bench.gui.select_next_item();
+        while bench.gui.needs_repaint() || bench.gui.is_animating() {
+            bench.frame(true);
         }
     }
-    let pct = |v: &mut Vec<f64>, p: f64| {
-        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        v[((v.len() as f64 * p) as usize).min(v.len() - 1)]
-    };
-    let mut ui: Vec<f64> = times.iter().map(|t| t.0).collect();
-    let mut rs: Vec<f64> = times.iter().map(|t| t.1).collect();
-    let mut tot: Vec<f64> = times.iter().map(|t| t.0 + t.1).collect();
+
+    let mut total: Vec<f64> = bench.ui_ms.iter().zip(&bench.raster_ms).map(|(a, b)| a + b).collect();
     println!(
         "{} frames  ui med {:.1}  raster med {:.1} p95 {:.1}  total med {:.1} p95 {:.1} max {:.1}",
-        times.len(),
-        pct(&mut ui, 0.5),
-        pct(&mut rs, 0.5),
-        pct(&mut rs, 0.95),
-        pct(&mut tot, 0.5),
-        pct(&mut tot, 0.95),
-        pct(&mut tot, 1.0)
+        total.len(),
+        percentile(&mut bench.ui_ms, 0.5),
+        percentile(&mut bench.raster_ms, 0.5),
+        percentile(&mut bench.raster_ms, 0.95),
+        percentile(&mut total, 0.5),
+        percentile(&mut total, 0.95),
+        percentile(&mut total, 1.0)
     );
     if compare {
-        let (mut x0, mut y0, mut x1, mut y1, mut count) = (usize::MAX, usize::MAX, 0, 0, 0);
-        for (i, (a, b)) in pixels.iter().zip(ref_pixels.iter()).enumerate() {
-            if (0..4).any(|c| a[c].abs_diff(b[c]) > 8) {
-                let (x, y) = (i % pw, i / pw);
-                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
-                count += 1;
-            }
-        }
-        println!("last frame: {count} pixels differ by more than 8, within x {x0}..{x1} y {y0}..{y1}");
-        ref_times.sort_by(|a, b| a.partial_cmp(b).unwrap());
         println!(
             "upstream raster med {:.1} p95 {:.1}",
-            ref_times[ref_times.len() / 2],
-            ref_times[ref_times.len() * 95 / 100]
+            percentile(&mut bench.upstream_ms, 0.5),
+            percentile(&mut bench.upstream_ms, 0.95)
         );
         println!(
             "vs upstream over {} frames: max channel diff {}, mean {:.4}",
-            diff_frames,
-            max_diff,
-            sum_diff as f64 / (diff_frames.max(1) * (pw * ph * 4) as u64) as f64
+            bench.compared,
+            bench.max_diff,
+            bench.sum_diff as f64 / (bench.compared.max(1) * (size.0 * size.1 * 4) as u64) as f64
         );
     }
     if let Some(path) = args.get(4) {
-        let mut rgba = Vec::with_capacity(pw * ph * 4);
-        for p in pixels.iter() {
+        let mut rgba = Vec::with_capacity(size.0 * size.1 * 4);
+        for p in &bench.pixels {
             rgba.extend([p[2], p[1], p[0], p[3]]);
         }
-        image::save_buffer(path, &rgba, pw as u32, ph as u32, image::ColorType::Rgba8).unwrap();
+        image::save_buffer(path, &rgba, size.0 as u32, size.1 as u32, image::ColorType::Rgba8).unwrap();
     }
 }

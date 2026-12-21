@@ -395,9 +395,20 @@ impl Gui {
         height: f32,
         pixels_per_point: f32,
     ) -> (TexturesDelta, Vec<ClippedPrimitive>) {
+        self.get_output_at(Instant::now(), width, height, pixels_per_point)
+    }
+
+    /// `get_output` with the animation clock at `now`, so a caller can step it by a fixed time.
+    pub fn get_output_at(
+        &mut self,
+        now: Instant,
+        width: f32,
+        height: f32,
+        pixels_per_point: f32,
+    ) -> (TexturesDelta, Vec<ClippedPrimitive>) {
         // `width`/`height` are logical points; rasterization happens at `pixels_per_point`.
         self.pixels_per_point = pixels_per_point;
-        self.state.tick(Instant::now());
+        self.state.tick(now);
         let raw_input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))),
             focused: true,

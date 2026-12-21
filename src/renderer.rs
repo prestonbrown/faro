@@ -14,6 +14,7 @@ use wgpu::{
 
 use crate::{
     gui::Gui,
+    sched,
     wayland_client::{RawHandles, WaylandClient},
 };
 
@@ -403,6 +404,14 @@ impl Renderer for WgpuRenderer {
 /// shorten frames until the cards run out of work; the pool exists only while the switcher is shown.
 const MAX_RENDER_THREADS: usize = 4;
 
+/// Raster threads ask for a better place in line than ordinary work: a frame is a few milliseconds of
+/// work, and on a machine busy with compile jobs a thread waiting its turn is what misses the frame.
+/// The kernel grants this only when the user's `RLIMIT_NICE` allows it; otherwise the threads run as usual.
+const RASTER_FAVOR: sched::Favor = sched::Favor {
+    nice: Some(-10),
+    slice_ns: Some(100_000),
+};
+
 pub struct SoftwareRenderer {
     buffer: Option<Buffer>,
     scale: f32,
@@ -422,6 +431,10 @@ fn spawn_pool(threads: usize) -> anyhow::Result<rayon::ThreadPool> {
         .num_threads(threads)
         .stack_size(512 * 1024)
         .thread_name(|index| format!("faro-raster-{index}"))
+        .start_handler(|index| {
+            let applied = sched::favor_current_thread(RASTER_FAVOR);
+            tracing::debug!("raster thread {index} scheduling: {applied:?}");
+        })
         .build()?)
 }
 

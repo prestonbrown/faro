@@ -8,6 +8,8 @@
 //! - `NOCACHE=1` turns the primitive cache off.
 //! - `STEPS=n` changes the number of selection steps.
 //! - `THREADS=n` renders on a pool of n threads (default 1, so the default run is single-threaded).
+//! - `NICE=n` and `SLICE_US=n` give the pool threads (and the main thread, unless `NOMAIN=1`) that nice value and
+//!   time slice, to measure scheduling under load.
 //!
 //! `swbench diff A.png B.png [OUT.png]` prints the largest and mean channel difference of two images and
 //! writes a map of the pixels that differ by more than 8.
@@ -15,7 +17,12 @@ use std::time::{Duration, Instant};
 
 use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
 use egui_software_backend_upstream as upstream;
-use faro::{config_worker::Config, gui::Gui, ipc::Style};
+use faro::{
+    config_worker::Config,
+    gui::Gui,
+    ipc::Style,
+    sched::{self, Favor},
+};
 
 /// A point on the wall clock.
 #[derive(Clone, Copy)]
@@ -180,6 +187,13 @@ fn main() {
     let size = ((w as f32 * scale).round() as usize, (h as f32 * scale).round() as usize);
     eprintln!("window {w}x{h} points, buffer {}x{}", size.0, size.1);
 
+    let favor = Favor {
+        nice: std::env::var("NICE").ok().map(|v| v.parse().unwrap()),
+        slice_ns: std::env::var("SLICE_US").ok().map(|v| v.parse::<u64>().unwrap() * 1000),
+    };
+    if std::env::var_os("NOMAIN").is_none() {
+        eprintln!("main thread applied {:?}", sched::favor_current_thread(favor));
+    }
     let compare = std::env::var_os("COMPARE").is_some();
     let mut bench = Bench {
         gui,
@@ -195,6 +209,9 @@ fn main() {
             )
         }),
         pool: rayon::ThreadPoolBuilder::new()
+            .start_handler(move |_| {
+                sched::favor_current_thread(favor);
+            })
             .num_threads(std::env::var("THREADS").map_or(1, |n| n.parse().unwrap()))
             .build()
             .unwrap(),

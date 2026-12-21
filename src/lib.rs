@@ -11,6 +11,7 @@ pub mod launch;
 pub mod memory;
 pub mod paths;
 pub mod renderer;
+pub mod sched;
 pub mod setup;
 pub mod theme;
 pub mod timer;

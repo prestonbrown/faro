@@ -159,7 +159,7 @@ icon_size = 20
 thumbnail_height = 130
 ```
 
-Colors and fonts come from your COSMIC theme. `Default` and `Software` draw on the CPU, which keeps the daemon near 30 MB with two windows open and near 100 MB with twelve on a 5K screen. With twelve windows the fan and carousel take 6 ms per frame at the median and 9 ms at the 95th percentile on a 5120x2160 screen at 125% and on 3440x1440, using up to four threads while the switcher is open. `Vulkan` and `Gl` draw on the GPU, which adds about 120 MB to the daemon, and fall back to software rendering if no GPU is available. Theme changes (accent, light or dark) apply to a running switcher without a restart.
+Colors and fonts come from your COSMIC theme. `Default` and `Software` draw on the CPU, which keeps the daemon near 30 MB with two windows open and near 100 MB with twelve on a 5K screen. With twelve windows the fan and carousel take 6 ms per frame at the median and 9 ms at the 95th percentile on a 5120x2160 screen at 125% and on 3440x1440, using up to four threads while the switcher is open. Those figures are for a 32-thread machine without heavy load. With every core busy (30 busy-loop processes) they rise to 15-24 ms at the median and 23-33 ms at the 95th percentile; see `docs/memory.md`. `Vulkan` and `Gl` draw on the GPU, which adds about 120 MB to the daemon, and fall back to software rendering if no GPU is available. Theme changes (accent, light or dark) apply to a running switcher without a restart.
 
 ## Requirements
 

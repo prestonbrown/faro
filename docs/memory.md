@@ -55,6 +55,27 @@ and 5K is not faster than 3440 in them for any reason but load: the switcher win
 size in points on both screens, so a 3440x1440 buffer (1536x622) has fewer pixels than the 5K one
 (1920x778).
 
+Render time under load (`swbench`, 5120x2160 at 125%, four raster threads, 12 windows, wall time of the
+raster step, median / p95 / max ms; median of three runs each). The synthetic load is 30 busy-loop
+processes on a 32-thread machine; "none" adds no load, but other builds were running (1-minute load 18-24).
+
+| Load | Raster thread scheduling | fan | carousel |
+|---|---|---|---|
+| none (machine load 18-24) | default | 6.4 / 9.1 / 16.9 | 7.5 / 8.9 / 11.7 |
+| none (machine load 18-24) | nice -10, 100 us slice | 5.9 / 7.7 / 9.7 | 7.9 / 9.4 / 14.0 |
+| 30 busy loops at nice 0 (load 19-37) | default | 20.5 / 32.8 / 40.8 | 28.3 / 45.2 / 56.1 |
+| 30 busy loops at nice 0 (load 19-37) | nice -10, 100 us slice | 14.9 / 23.3 / 39.0 | 23.8 / 33.0 / 53.7 |
+| 30 busy loops at nice 10 (load 36-37) | default | 16.0 / 23.7 / 36.9 | 24.9 / 35.9 / 49.5 |
+| 30 busy loops at nice 10 (load 36-37) | nice -10, 100 us slice | 14.5 / 24.0 / 38.4 | 20.7 / 34.9 / 52.8 |
+
+The raster threads set a nice value of -10 and a 100 us time slice when the kernel allows it
+(`RLIMIT_NICE`; the slice needs no privilege). That shortens fan and carousel frames under load by
+10-30 % at the median, but not to 60 Hz: with every core busy a frame still waits for a core and shares
+it with a hyper-threaded sibling. Nice alone (-5, -10) and the slice alone each gave less than both
+together; setting them on the thread that builds the frame as well made no difference, so only the raster
+threads are touched. Run-queue wait of a raster thread (`/proc/PID/task/TID/schedstat`) was 2.5 s
+against 1.1 s of CPU in 4 s of the default run under nice-0 load, and 1.5 s against 1.9 s with the settings.
+
 Where the time went (callgrind on a synthetic frame sequence, `examples/swbench.rs`): about half of a
 fan or carousel frame was bilinear texture sampling in the per-pixel float path, then triangle row
 setup (a fan thumbnail was about 600 triangles), then the per-primitive tile cache. The fixes, in order:

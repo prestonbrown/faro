@@ -140,7 +140,7 @@ The config file is `~/.config/faro/faro.toml`. These are the defaults:
 
 ```toml
 style = "grid"              # grid, icons, strip, list, carousel, fan
-render_backend = "Default"  # Default, Vulkan, Gl, Software
+render_backend = "Default"  # Default (software, GPU for fan and carousel), Software, Vulkan, Gl
 pinned = []                 # app IDs shown in the Pinned section, e.g. ["org.gnome.Calculator"]
 
 [window]
@@ -159,13 +159,13 @@ icon_size = 20
 thumbnail_height = 130
 ```
 
-Colors and fonts come from your COSMIC theme. `Default` renders on the GPU and switches to software rendering if no GPU is available. Theme changes (accent, light or dark) apply to a running switcher without a restart.
+Colors and fonts come from your COSMIC theme. `Default` draws the fan and carousel layouts on the GPU and the others on the CPU. `Software` always draws on the CPU, which keeps the daemon near 30 MB with two windows open and near 100 MB with twelve on a 5K screen, but is too slow for fan and carousel on large screens. `Vulkan` and `Gl` always draw on the GPU, which adds about 120 MB to the daemon, and fall back to software rendering if no GPU is available. Theme changes (accent, light or dark) apply to a running switcher without a restart.
 
 ## Requirements
 
 - COSMIC. Faro gets windows and previews through COSMIC's Wayland protocols (`ext-foreign-toplevel-list`, `zcosmic-toplevel-info`, `zcosmic-toplevel-management`, `ext-image-copy-capture`) and draws with `wlr-layer-shell`.
 - `libxkbcommon` and `libwayland-client`.
-- Optional: a Vulkan or OpenGL driver.
+- Optional: a Vulkan or OpenGL driver, only for `render_backend = "Vulkan"` or `"Gl"`.
 - Optional: `notify-send` (package `libnotify-bin`), for the notification when an app can't start.
 
 Faro doesn't support other desktops yet.

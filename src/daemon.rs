@@ -75,6 +75,9 @@ pub struct Daemon {
 
     /// The gear was clicked and the daemon is waiting for a focus token.
     settings_request: SettingsRequest,
+
+    /// When the current show request arrived, until its first frame is painted.
+    first_frame_since: Option<Instant>,
 }
 
 /// When a freshly requested switcher should appear. A switcher kept open by
@@ -210,6 +213,24 @@ impl SettingsRequest {
     }
 }
 
+/// Installs the paging test hook: with `FARO_TEST_PAGEOUT` set, SIGUSR1 pushes every page of
+/// the daemon out to swap. Only in `page-out-test` builds.
+#[cfg(feature = "page-out-test")]
+fn spawn_page_out_hook() {
+    if std::env::var_os("FARO_TEST_PAGEOUT").is_none() {
+        return;
+    }
+    tokio::spawn(async {
+        let Ok(mut usr1) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1()) else {
+            return;
+        };
+        while usr1.recv().await.is_some() {
+            crate::memory::page_out();
+            tracing::info!("paged out for the test");
+        }
+    });
+}
+
 /// Replaces this process with a fresh run of the same binary and arguments,
 /// keeping its process ID. Returns only if that fails.
 fn restart_in_place() -> anyhow::Error {
@@ -230,13 +251,15 @@ impl Daemon {
         let ipc_listener = FaroIpc::start_server().await?;
         crate::setup::first_run();
         let config_handle = ConfigHandle::new();
+        #[cfg(feature = "page-out-test")]
+        spawn_page_out_hook();
 
         let (wayland_client, wayland_client_q, wayland_client_rx) = WaylandClient::init()?;
 
         let (renderer_tx, renderer_rx) = mpsc::unbounded_channel();
 
         let preview_resizer = ImageResizer::new();
-        let render_backend = config_handle.get_config().render_backend;
+        let render_backend = Self::wanted_backend(&config_handle);
         let renderer: Box<dyn Renderer> = match render_backend {
             RenderBackend::Software => Box::new(SoftwareRenderer::new()),
             backends => match WgpuRenderer::new(backends).await {
@@ -275,9 +298,16 @@ impl Daemon {
             config_handle,
             settings_request: SettingsRequest::default(),
             reveal_deadline: None,
+            first_frame_since: None,
         };
 
         Daemon::run_loop(&mut daemon).await
+    }
+
+    /// The renderer the configured backend and layout call for.
+    fn wanted_backend(config_handle: &ConfigHandle) -> RenderBackend {
+        let config = config_handle.get_config();
+        config.render_backend.effective(config.style)
     }
 
     async fn run_loop(&mut self) -> anyhow::Result<()> {
@@ -287,7 +317,7 @@ impl Daemon {
             // The switcher's textures live in its renderer, so a new backend needs a
             // fresh daemon. Waiting until it is hidden, with no request queued,
             // keeps the restart unseen and loses no Alt+Tab.
-            let wanted = self.config_handle.get_config().render_backend;
+            let wanted = Self::wanted_backend(&self.config_handle);
             if !self.visible && wanted != self.render_backend && self.ipc_listener.is_empty() {
                 tracing::info!(
                     "Restarting to switch the render backend from {:?} to {wanted:?}",
@@ -716,6 +746,7 @@ impl Daemon {
                 return Ok(());
             }
             tracing::trace!("showing the switcher");
+            self.first_frame_since = Some(Instant::now());
             self.gui.reset_selected_item();
             self.gui.refresh_icons();
             if self.reveal_deadline.is_some() {
@@ -751,10 +782,12 @@ impl Daemon {
             self.configured = false;
             self.renderer.destroy_surface(&mut self.wayland_client)?;
             self.wayland_client.destroy_surfaces();
+            self.first_frame_since = None;
 
             for (id, (pixels, width)) in self.pending_previews.drain() {
                 self.gui.update_item_preview(id, &pixels, width);
             }
+            crate::memory::trim_heap();
         }
 
         Ok(())
@@ -765,6 +798,9 @@ impl Daemon {
 
         self.renderer.render(&mut self.wayland_client, &mut self.gui)?;
         tracing::trace!("painted");
+        if let Some(since) = self.first_frame_since.take() {
+            tracing::info!("first frame {:.1} ms", since.elapsed().as_secs_f64() * 1000.0);
+        }
 
         // Keep frames coming while something is moving.
         if self.visible && self.gui.is_animating() {

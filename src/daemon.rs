@@ -213,29 +213,22 @@ impl SettingsRequest {
     }
 }
 
-/// Keeps the hidden daemon's pages in memory, and installs the paging test hook.
-fn spawn_memory_upkeep() {
+/// Installs the paging test hook: with `FARO_TEST_PAGEOUT` set, SIGUSR1 pushes every page of
+/// the daemon out to swap. Only in `page-out-test` builds.
+#[cfg(feature = "page-out-test")]
+fn spawn_page_out_hook() {
+    if std::env::var_os("FARO_TEST_PAGEOUT").is_none() {
+        return;
+    }
     tokio::spawn(async {
-        let mut tick = tokio::time::interval(crate::memory::WARM_INTERVAL);
-        loop {
-            tick.tick().await;
-            crate::memory::keep_warm();
+        let Ok(mut usr1) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1()) else {
+            return;
+        };
+        while usr1.recv().await.is_some() {
+            crate::memory::page_out();
+            tracing::info!("paged out for the test");
         }
     });
-    if let Some(mode) = std::env::var_os("FARO_TEST_PAGEOUT") {
-        if mode == "cold" {
-            crate::memory::disable_prefetch();
-        }
-        tokio::spawn(async {
-            let Ok(mut usr1) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::user_defined1()) else {
-                return;
-            };
-            while usr1.recv().await.is_some() {
-                crate::memory::page_out();
-                tracing::info!("paged out for the test");
-            }
-        });
-    }
 }
 
 /// Replaces this process with a fresh run of the same binary and arguments,
@@ -258,14 +251,15 @@ impl Daemon {
         let ipc_listener = FaroIpc::start_server().await?;
         crate::setup::first_run();
         let config_handle = ConfigHandle::new();
-        spawn_memory_upkeep();
+        #[cfg(feature = "page-out-test")]
+        spawn_page_out_hook();
 
         let (wayland_client, wayland_client_q, wayland_client_rx) = WaylandClient::init()?;
 
         let (renderer_tx, renderer_rx) = mpsc::unbounded_channel();
 
         let preview_resizer = ImageResizer::new();
-        let render_backend = config_handle.get_config().render_backend.effective();
+        let render_backend = Self::wanted_backend(&config_handle);
         let renderer: Box<dyn Renderer> = match render_backend {
             RenderBackend::Software => Box::new(SoftwareRenderer::new()),
             backends => match WgpuRenderer::new(backends).await {
@@ -310,6 +304,12 @@ impl Daemon {
         Daemon::run_loop(&mut daemon).await
     }
 
+    /// The renderer the configured backend and layout call for.
+    fn wanted_backend(config_handle: &ConfigHandle) -> RenderBackend {
+        let config = config_handle.get_config();
+        config.render_backend.effective(config.style)
+    }
+
     async fn run_loop(&mut self) -> anyhow::Result<()> {
         loop {
             self.wayland_client_q.flush()?;
@@ -317,7 +317,7 @@ impl Daemon {
             // The switcher's textures live in its renderer, so a new backend needs a
             // fresh daemon. Waiting until it is hidden, with no request queued,
             // keeps the restart unseen and loses no Alt+Tab.
-            let wanted = self.config_handle.get_config().render_backend.effective();
+            let wanted = Self::wanted_backend(&self.config_handle);
             if !self.visible && wanted != self.render_backend && self.ipc_listener.is_empty() {
                 tracing::info!(
                     "Restarting to switch the render backend from {:?} to {wanted:?}",
@@ -569,7 +569,6 @@ impl Daemon {
                     }
                     self.reveal()?;
                 } else {
-                    crate::memory::prefetch();
                     self.gui.set_style_override(style);
                     let delay = self.config_handle.get_config().window.show_delay;
                     let deadline = reveal_at(Instant::now(), !self.required_modifiers.is_empty(), delay);

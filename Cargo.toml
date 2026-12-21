@@ -43,5 +43,9 @@ image = "0.25.9"
 resvg = "0.45.1"
 toml_edit = "0.25.22"
 
+[features]
+# Test hook for tools/memory-check.sh: SIGUSR1 pages the daemon out to swap. Not for releases.
+page-out-test = []
+
 [profile.release]
 strip = true

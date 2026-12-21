@@ -8,7 +8,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 bin=$(realpath "${1:-$here/../target/release/faro}")
 if [ -z "${FARO_HIDDEN_SESSION:-}" ]; then
-  [ -x "$bin" ] || { echo "memory-check: no binary at $bin (cargo build --release)" >&2; exit 2; }
+  [ -x "$bin" ] || { echo "memory-check: no binary at $bin (cargo build --release --features page-out-test)" >&2; exit 2; }
   exec "$here/vdesk.sh" env BACKEND="${BACKEND:-Software}" CYCLES="${CYCLES:-20}" IDLE="${IDLE:-20}" BUDGET_RSS_MB="${BUDGET_RSS_MB:-40}" PAGEOUT="${PAGEOUT:-1}" SMAPS="${SMAPS:-}" "$0" "$bin"
 fi
 
@@ -51,6 +51,7 @@ show; sleep 1; hide; sleep 0.5
 
 # Push every page out as long swap pressure would, then show: the wake that matters.
 kill -USR1 $pid; sleep 2
+grep -q "paged out for the test" "$log" || { echo "memory-check: the binary has no page-out hook (build with --features page-out-test)" >&2; exit 2; }
 snapshot "hidden, paged out"
 paged_rss=$(field Rss)
 show; sleep 1.5; hide; sleep 0.5

@@ -93,11 +93,14 @@ pub enum RenderBackend {
 }
 
 impl RenderBackend {
-    /// The backend that actually draws: `Default` is the software renderer.
-    pub fn effective(self) -> Self {
-        match self {
-            Self::Default => Self::Software,
-            other => other,
+    /// The backend that actually draws. `Default` is the GPU for the animated layouts (fan and
+    /// carousel), which the software renderer cannot draw at 60 Hz on large screens, and the
+    /// software renderer for the others, which keeps the daemon small.
+    pub fn effective(self, style: Style) -> Self {
+        match (self, style) {
+            (Self::Default, Style::Fan | Style::Carousel) => Self::Vulkan,
+            (Self::Default, _) => Self::Software,
+            (other, _) => other,
         }
     }
 }
@@ -128,9 +131,9 @@ impl From<RenderBackend> for Backends {
 #[derive(Default, Debug, Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)]
 pub struct Config {
-    /// `Default` is the software renderer, which keeps the daemon small;
-    /// `Vulkan` and `Gl` draw on the GPU and fall back to `Software` when
-    /// none is usable.
+    /// `Default` draws fan and carousel on the GPU and the other layouts in
+    /// software, which keeps the daemon small. `Vulkan` and `Gl` always draw on
+    /// the GPU and fall back to `Software` when none is usable.
     pub render_backend: RenderBackend,
     /// grid, icons, strip, list, carousel or fan
     pub style: Style,
@@ -144,12 +147,19 @@ pub struct Config {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn default_backend_draws_in_software_and_gpu_choices_stay() {
+    fn default_backend_uses_the_gpu_only_for_animated_layouts() {
         use super::RenderBackend::*;
-        assert_eq!(Default.effective(), Software);
-        assert_eq!(Software.effective(), Software);
-        assert_eq!(Vulkan.effective(), Vulkan);
-        assert_eq!(Gl.effective(), Gl);
+        for style in [Style::Grid, Style::Icons, Style::Strip, Style::List] {
+            assert_eq!(Default.effective(style), Software);
+        }
+        for style in [Style::Fan, Style::Carousel] {
+            assert_eq!(Default.effective(style), Vulkan);
+        }
+        for style in Style::ALL {
+            assert_eq!(Software.effective(style), Software);
+            assert_eq!(Vulkan.effective(style), Vulkan);
+            assert_eq!(Gl.effective(style), Gl);
+        }
     }
 
     use super::*;

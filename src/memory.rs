@@ -1,18 +1,6 @@
-//! Keeps the daemon small and quick to wake after a long idle.
-//!
-//! The daemon sits hidden for hours, so the kernel swaps its anonymous pages out and drops its
-//! clean file pages. The first switch then waits on one disk read per page. This module trims
-//! the heap when the switcher hides, caps arenas, and asks the kernel to read the daemon's pages
-//! back ahead of time (`prefetch`), in one batch instead of one fault at a time.
-
-use std::{
-    fs,
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
-};
-
-/// How often the hidden daemon checks whether the kernel took pages away.
-pub const WARM_INTERVAL: Duration = Duration::from_secs(30);
+//! Keeps the hidden daemon small: caps malloc arenas and gives free heap pages back when the
+//! switcher hides. The `page-out-test` feature adds a test hook that pushes the daemon's pages
+//! out to swap, for `tools/memory-check.sh`.
 
 /// Caps malloc arenas at two. Call before any thread exists, so worker threads share arenas
 /// instead of each growing its own.
@@ -31,18 +19,9 @@ pub fn trim_heap() {
     }
 }
 
-/// Kilobytes of this process the kernel has swapped out, from a `smaps_rollup` text.
-pub fn swapped_kb(smaps_rollup: &str) -> u64 {
-    smaps_rollup
-        .lines()
-        .find_map(|line| line.strip_prefix("Swap:"))
-        .and_then(|rest| rest.split_whitespace().next())
-        .and_then(|kb| kb.parse().ok())
-        .unwrap_or(0)
-}
-
-/// Address ranges of `/proc/self/maps` worth reading back: readable, and not one of the
+/// Address ranges of `/proc/self/maps` worth paging out: readable, and not one of the
 /// kernel's special mappings.
+#[cfg(feature = "page-out-test")]
 pub fn readable_ranges(maps: &str) -> Vec<(usize, usize)> {
     maps.lines()
         .filter_map(|line| {
@@ -61,60 +40,25 @@ pub fn readable_ranges(maps: &str) -> Vec<(usize, usize)> {
         .collect()
 }
 
-fn advise_all(advice: libc::c_int) {
-    let Ok(maps) = fs::read_to_string("/proc/self/maps") else {
+/// Test hook: pushes every page of this process out to swap or the page cache, as long idle
+/// memory pressure would. Enabled by `FARO_TEST_PAGEOUT=1`; SIGUSR1 triggers it.
+#[cfg(feature = "page-out-test")]
+pub fn page_out() {
+    let Ok(maps) = std::fs::read_to_string("/proc/self/maps") else {
         return;
     };
     for (start, end) in readable_ranges(&maps) {
-        // SAFETY: the range is a mapping of this process, and WILLNEED and PAGEOUT only move
-        // pages between memory and swap or the page cache; contents never change.
+        // SAFETY: the range is a mapping of this process, and PAGEOUT only moves pages
+        // between memory and swap or the page cache; contents never change.
         unsafe {
-            libc::madvise(start as *mut libc::c_void, end - start, advice);
+            libc::madvise(start as *mut libc::c_void, end - start, libc::MADV_PAGEOUT);
         }
     }
 }
 
-/// Test hook: turns `prefetch` into a no-op, to measure what it saves.
-static PREFETCH_OFF: AtomicBool = AtomicBool::new(false);
-
-pub fn disable_prefetch() {
-    PREFETCH_OFF.store(true, Ordering::Relaxed);
-}
-
-/// Asks the kernel to read this process's swapped and dropped pages back, in the background.
-pub fn prefetch() {
-    if PREFETCH_OFF.load(Ordering::Relaxed) {
-        return;
-    }
-    advise_all(libc::MADV_WILLNEED);
-}
-
-/// Reads the pages back only when the kernel has swapped some out.
-pub fn keep_warm() {
-    let swapped = fs::read_to_string("/proc/self/smaps_rollup").map(|text| swapped_kb(&text));
-    if swapped.is_ok_and(|kb| kb > 0) {
-        prefetch();
-    }
-}
-
-/// Test hook: pushes every page of this process out to swap or the page cache, as long idle
-/// memory pressure would. Enabled by `FARO_TEST_PAGEOUT=1` (`cold` also turns
-/// `prefetch` off); SIGUSR1 triggers it.
-pub fn page_out() {
-    advise_all(libc::MADV_PAGEOUT);
-}
-
-#[cfg(test)]
+#[cfg(all(test, feature = "page-out-test"))]
 mod tests {
     use super::*;
-
-    #[test]
-    fn swapped_kb_reads_the_swap_line_only() {
-        let text = "Rss:  100 kB\nSwapPss:  7 kB\nSwap:   2048 kB\nLocked: 0 kB\n";
-        assert_eq!(swapped_kb(text), 2048);
-        assert_eq!(swapped_kb("Rss: 5 kB\n"), 0);
-        assert_eq!(swapped_kb(""), 0);
-    }
 
     #[test]
     fn readable_ranges_skip_unreadable_and_special_mappings() {

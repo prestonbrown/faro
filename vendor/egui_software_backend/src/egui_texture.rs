@@ -175,6 +175,52 @@ pub(crate) fn lerp_u8x4(a: u32, b: u32, w: u32) -> u32 {
     (even & EVEN) | (odd & !EVEN)
 }
 
+/// Bilinear blend of the 2x2 texels at `data[index]`, `data[index + 1]`, `data[index + width]` and
+/// `data[index + width + 1]` with 8-bit weights. Same result as `lerp_u8x4` applied three times.
+///
+/// # Safety
+/// `index + width + 1` must be a valid index of `data`.
+#[inline(always)]
+pub(crate) unsafe fn bilinear_texels(data: &[[u8; 4]], index: usize, width: usize, wx: u32, wy: u32) -> u32 {
+    debug_assert!(index + width + 1 < data.len());
+    let ptr = data.as_ptr();
+    #[cfg(target_arch = "x86_64")]
+    {
+        use core::arch::x86_64::*;
+        // SSE2 is part of the x86_64 baseline.
+        unsafe {
+            let zero = _mm_setzero_si128();
+            let top = _mm_unpacklo_epi8(_mm_loadl_epi64(ptr.add(index) as *const __m128i), zero);
+            let bottom = _mm_unpacklo_epi8(_mm_loadl_epi64(ptr.add(index + width) as *const __m128i), zero);
+            // Lanes 0-3 weigh the left texel, 4-7 the right one.
+            let wx = wx as i16;
+            let weights = _mm_set_epi16(wx, wx, wx, wx, 256 - wx, 256 - wx, 256 - wx, 256 - wx);
+            let half = _mm_set1_epi16(128);
+            let fold = |v: __m128i| {
+                let v = _mm_mullo_epi16(v, weights);
+                _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(v, _mm_srli_si128(v, 8)), half), 8)
+            };
+            let (top, bottom) = (fold(top), fold(bottom));
+            let wy = wy as i16;
+            let v = _mm_add_epi16(
+                _mm_add_epi16(
+                    _mm_mullo_epi16(top, _mm_set1_epi16(256 - wy)),
+                    _mm_mullo_epi16(bottom, _mm_set1_epi16(wy)),
+                ),
+                half,
+            );
+            _mm_cvtsi128_si32(_mm_packus_epi16(_mm_srli_epi16(v, 8), zero)) as u32
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    unsafe {
+        let p = |i: usize| u32::from_ne_bytes(*ptr.add(i));
+        let top = lerp_u8x4(p(index), p(index + 1), wx);
+        let bottom = lerp_u8x4(p(index + width), p(index + width + 1), wx);
+        lerp_u8x4(top, bottom, wy)
+    }
+}
+
 /// Each channel of `a` times `s / 255`, rounded like `unorm_mult`. The scalar `s` is the only multiplier a
 /// packed product keeps apart per channel.
 #[inline(always)]
@@ -252,6 +298,25 @@ mod tests {
                             "c{c} a={a:08x} b={b:08x} w={w}"
                         );
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn four_texel_blend_equals_three_packed_lerps() {
+        let texels = samples();
+        let width = 4;
+        let data: Vec<[u8; 4]> = texels.iter().take(width * 3).map(|t| t.to_ne_bytes()).collect();
+        for index in [0usize, 1, 2, 4, 5, 6] {
+            for wx in [0u32, 1, 100, 128, 255] {
+                for wy in [0u32, 7, 128, 254, 255] {
+                    let p = |i: usize| u32::from_ne_bytes(data[i]);
+                    let top = lerp_u8x4(p(index), p(index + 1), wx);
+                    let bottom = lerp_u8x4(p(index + width), p(index + width + 1), wx);
+                    let want = lerp_u8x4(top, bottom, wy);
+                    let got = unsafe { bilinear_texels(&data, index, width, wx, wy) };
+                    assert_eq!(got, want, "index {index} wx {wx} wy {wy}");
                 }
             }
         }

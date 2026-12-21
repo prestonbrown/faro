@@ -4,7 +4,7 @@ use egui::Vec2;
 use crate::{
     BufferMutRef,
     color::{SelectedImpl, vec4_to_u8x4},
-    egui_texture::{EguiTexture, lerp_u8x4, mul_u8x4},
+    egui_texture::{EguiTexture, bilinear_texels, lerp_u8x4, mul_u8x4},
     raster::{
         bary::SingleStepper,
         span::{calc_row_span, step_rcp},
@@ -189,7 +189,7 @@ impl UvPlane {
 /// fixed point from `uv` by `uv_step` per pixel. Matches `EguiTexture::sample_bilinear` for clamped textures.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn draw_textured_span(
+pub(crate) fn draw_textured_span(
     buffer: &mut BufferMutRef,
     texture: &EguiTexture,
     draw: &DrawInfo,
@@ -239,6 +239,27 @@ fn draw_textured_span(
     let (wext, hext) = (texture.width_extent, texture.height_extent);
     let width = texture.width;
     let data = texture.data.as_slice();
+    let end = |f: i32, df: i32| f as i64 + df as i64 * (n as i64 - 1);
+    let range = |f: i32, df: i32| (f.min(end(f, df) as i32) >> 16, (end(f, df).max(f as i64) >> 16));
+    let (min_x, max_x) = range(fx, dfx);
+    let (min_y, max_y) = range(fy, dfy);
+    if min_x >= 0 && max_x < wext as i64 && min_y >= 0 && max_y < hext as i64 {
+        // Every four-texel neighborhood is inside the texture: no clamping.
+        for pixel in dst.iter_mut() {
+            let index = (fy >> 16) as usize * width + (fx >> 16) as usize;
+            // SAFETY: the row's coordinate range was checked against the texture above.
+            let mut src =
+                unsafe { bilinear_texels(data, index, width, ((fx >> 8) & 0xFF) as u32, ((fy >> 8) & 0xFF) as u32) };
+            if !white {
+                src = mul_u8x4(tint32, src);
+            }
+            let src = src.to_ne_bytes();
+            *pixel = if blend { blend_over(src, *pixel) } else { src };
+            fx += dfx;
+            fy += dfy;
+        }
+        return;
+    }
     for pixel in dst.iter_mut() {
         let x0 = fx >> 16;
         let y0 = fy >> 16;

@@ -1,7 +1,9 @@
 use constify::constify;
 use egui::{Vec2, vec2};
 
-use crate::{BufferMutRef, color::SelectedImpl, egui_texture::EguiTexture, render::DrawInfo};
+use crate::{
+    BufferMutRef, color::SelectedImpl, egui_texture::EguiTexture, raster::tri::draw_textured_span, render::DrawInfo,
+};
 
 #[constify]
 pub fn draw_rect(
@@ -102,22 +104,10 @@ fn draw_rect_impl<const vert_col_vary: bool, const vert_uvs_vary: bool, const al
                 tex_row += 1;
             }
         } else {
-            // There's overflow or can't use nearest. So we need to do full sample.
-            // TODO perf: there could be a situation where we could nearest sample but with wrapping/clipping.
-            // We don't have a fast path for that and are falling back to the more general solution below.
-            // This would be (use_nearest_sampling && !no_texture_wrap_or_overflow) which at least never occurs in the
-            // demo as far as I can tell
+            // Scaled or clipped: sample every pixel, one row at a time.
             let mut uv = min_uv;
             for y in min_y..max_y {
-                uv.x = min_uv.x;
-                let buf_y = y * buffer.width;
-                for x in min_x..max_x {
-                    let tex_color = texture.sample_bilinear(uv);
-                    let pixel = &mut buffer.data[x + buf_y];
-                    let src = simd_impl.unorm_mult4x4(draw.const_vert_color_u8x4, tex_color);
-                    *pixel = simd_impl.egui_blend_u8(src, *pixel);
-                    uv.x += uv_step.x;
-                }
+                draw_textured_span(buffer, texture, draw, uv, vec2(uv_step.x, 0.0), min_x..max_x, y, true);
                 uv.y += uv_step.y;
             }
         }

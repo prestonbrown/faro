@@ -63,7 +63,7 @@ fn draw_tri_impl<
     let max_cols = ss_max.x - ss_min.x;
 
     // Textured rows take their start and step straight from the exact edge weights, so error does not
-    // build up from row to row or across a long span.
+    // build up from row to row. Along a span the fixed-point step drifts by at most 0.5/65536 texel per pixel.
     let uv_plane = UvPlane::new(&stepper, &draw.uv, sp_inv_area);
 
     for ss_y in ss_min.y..ss_max.y {
@@ -232,10 +232,9 @@ pub(crate) fn draw_textured_span(
         return;
     }
 
-    const ONE: f32 = 65536.0;
-    let mut fx = (sx * ONE) as i32;
-    let mut fy = (sy * ONE) as i32;
-    let (dfx, dfy) = ((dsx * ONE) as i32, (dsy * ONE) as i32);
+    let mut fx = to_fixed(sx);
+    let mut fy = to_fixed(sy);
+    let (dfx, dfy) = (to_fixed(dsx), to_fixed(dsy));
     let (wext, hext) = (texture.width_extent, texture.height_extent);
     let width = texture.width;
     let data = texture.data.as_slice();
@@ -283,8 +282,29 @@ pub(crate) fn draw_textured_span(
     }
 }
 
+/// A texel coordinate or step in 16.16 fixed point, rounded to the nearest value so a long span
+/// drifts by at most half a unit per pixel in the last place.
+#[inline(always)]
+fn to_fixed(v: f32) -> i32 {
+    (v * 65536.0).round() as i32
+}
+
 /// Premultiplied source over destination, matching `SelectedImpl::egui_blend_u8`.
 #[inline(always)]
 fn blend_over(src: [u8; 4], dst: [u8; 4]) -> [u8; 4] {
     crate::color::GenericImpl.egui_blend_u8(src, dst)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::to_fixed;
+
+    #[test]
+    fn fixed_point_rounds_to_nearest() {
+        // 1.7 and -1.7 units of 1/65536 are 1.7 / 65536 in float form.
+        assert_eq!(to_fixed(1.7 / 65536.0), 2);
+        assert_eq!(to_fixed(-1.7 / 65536.0), -2);
+        assert_eq!(to_fixed(0.4 / 65536.0), 0);
+        assert_eq!(to_fixed(1.0), 65536);
+    }
 }

@@ -2,12 +2,12 @@
 //!
 //! `swbench MONITOR_WIDTH SCALE fan|carousel|grid [OUT.png]` lays out 12 synthetic windows for a monitor
 //! MONITOR_WIDTH points wide, steps the selection six times on a fixed 60 Hz animation clock and prints the
-//! CPU time per frame in milliseconds. Environment:
+//! wall time per frame in milliseconds. Environment:
 //!
 //! - `COMPARE=1` also renders every frame with the unmodified upstream renderer and reports the pixel difference.
 //! - `NOCACHE=1` turns the primitive cache off.
 //! - `STEPS=n` changes the number of selection steps.
-//! - `THREADS=n` renders on a pool of n threads and times frames on the wall clock.
+//! - `THREADS=n` renders on a pool of n threads (default 1, so the default run is single-threaded).
 //!
 //! `swbench diff A.png B.png [OUT.png]` prints the largest and mean channel difference of two images and
 //! writes a map of the pixels that differ by more than 8.
@@ -17,24 +17,18 @@ use egui_software_backend::{BufferMutRef, ColorFieldOrder, EguiSoftwareRender};
 use egui_software_backend_upstream as upstream;
 use faro::{config_worker::Config, gui::Gui, ipc::Style};
 
-/// CPU time of this thread, so other load on the machine does not count.
+/// A point on the wall clock.
 #[derive(Clone, Copy)]
-struct Cpu(f64);
+struct Wall(f64);
 
-impl Cpu {
+impl Wall {
     fn now() -> Self {
         let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        // Worker threads do not count in thread CPU time, so a threaded run is timed on the wall clock.
-        let clock = if std::env::var_os("THREADS").is_some() {
-            libc::CLOCK_MONOTONIC
-        } else {
-            libc::CLOCK_THREAD_CPUTIME_ID
-        };
-        unsafe { libc::clock_gettime(clock, &mut ts) };
-        Cpu(ts.tv_sec as f64 + ts.tv_nsec as f64 * 1e-9)
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+        Wall(ts.tv_sec as f64 + ts.tv_nsec as f64 * 1e-9)
     }
 
-    fn ms_since(self, earlier: Cpu) -> f64 {
+    fn ms_since(self, earlier: Wall) -> f64 {
         (self.0 - earlier.0) * 1e3
     }
 }
@@ -106,7 +100,7 @@ struct Bench {
     renderer: EguiSoftwareRender,
     pixels: Vec<[u8; 4]>,
     upstream: Option<(upstream::EguiSoftwareRender, Vec<[u8; 4]>)>,
-    pool: Option<rayon::ThreadPool>,
+    pool: rayon::ThreadPool,
     clock: Instant,
     ui_ms: Vec<f64>,
     raster_ms: Vec<f64>,
@@ -122,16 +116,14 @@ impl Bench {
         self.clock += Duration::from_micros(16_667);
         let (w, h) = self.points;
         let (pw, ph) = self.size;
-        let t0 = Cpu::now();
+        let t0 = Wall::now();
         let (delta, prims) = self.gui.get_output_at(self.clock, w, h, self.scale);
-        let t1 = Cpu::now();
+        let t1 = Wall::now();
         self.pixels.fill([0; 4]);
         let mut buffer = BufferMutRef::new(&mut self.pixels, pw, ph);
-        match &self.pool {
-            Some(pool) => pool.install(|| self.renderer.render(&mut buffer, &prims, &delta, self.scale)),
-            None => self.renderer.render(&mut buffer, &prims, &delta, self.scale),
-        }
-        let t2 = Cpu::now();
+        self.pool
+            .install(|| self.renderer.render(&mut buffer, &prims, &delta, self.scale));
+        let t2 = Wall::now();
         if record {
             self.ui_ms.push(t1.ms_since(t0));
             self.raster_ms.push(t2.ms_since(t1));
@@ -139,10 +131,10 @@ impl Bench {
         if let Some((renderer, pixels)) = &mut self.upstream {
             pixels.fill([0; 4]);
             let mut buffer = upstream::BufferMutRef::new(pixels, pw, ph);
-            let r0 = Cpu::now();
+            let r0 = Wall::now();
             renderer.render(&mut buffer, &prims, &delta, self.scale);
             if record {
-                self.upstream_ms.push(Cpu::now().ms_since(r0));
+                self.upstream_ms.push(Wall::now().ms_since(r0));
             }
             for (a, b) in self.pixels.iter().zip(pixels.iter()) {
                 for c in 0..4 {
@@ -202,12 +194,10 @@ fn main() {
                 vec![[0; 4]; size.0 * size.1],
             )
         }),
-        pool: std::env::var("THREADS").ok().map(|n| {
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(n.parse().unwrap())
-                .build()
-                .unwrap()
-        }),
+        pool: rayon::ThreadPoolBuilder::new()
+            .num_threads(std::env::var("THREADS").map_or(1, |n| n.parse().unwrap()))
+            .build()
+            .unwrap(),
         clock: Instant::now(),
         ui_ms: Vec::new(),
         raster_ms: Vec::new(),

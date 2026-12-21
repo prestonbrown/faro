@@ -67,7 +67,7 @@ fn draw_rect_impl<const vert_col_vary: bool, const vert_uvs_vary: bool, const al
         );
 
         let uv_step = (max_uv - min_uv) / (tri_max - tri_min);
-        min_uv += uv_step * (vec2(min_x as f32, min_y as f32) - tri_min).max(Vec2::ZERO); // Offset to account for clip
+        min_uv += uv_step * (vec2(min_x as f32, min_y as f32) - tri_min); // Offset to the first pixel centered inside
         min_uv += uv_step * 0.5; // Raster at pixel centers
 
         let ts_min = min_uv * texture.fsize;

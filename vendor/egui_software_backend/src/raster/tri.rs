@@ -62,6 +62,10 @@ fn draw_tri_impl<
 
     let max_cols = ss_max.x - ss_min.x;
 
+    // Textured rows take their start and step straight from the exact edge weights, so error does not
+    // build up from row to row or across a long span.
+    let uv_plane = UvPlane::new(&stepper, &draw.uv, sp_inv_area);
+
     for ss_y in ss_min.y..ss_max.y {
         stepper.row_start();
         if vert_col_vary {
@@ -86,8 +90,8 @@ fn draw_tri_impl<
                     buffer,
                     texture,
                     draw,
-                    vert_uv_stepper.attr,
-                    vert_uv_stepper.step_x,
+                    uv_plane.at(&stepper, start),
+                    uv_plane.step_x,
                     ss_start..ss_end,
                     ss_y as usize,
                     alpha_blend,
@@ -148,6 +152,36 @@ fn draw_tri_impl<
         if vert_uvs_vary {
             vert_uv_stepper.row_step();
         }
+    }
+}
+
+/// A triangle's texture coordinates as a plane over the subpixel edge weights.
+struct UvPlane {
+    uv2: Vec2,
+    d02: Vec2,
+    d12: Vec2,
+    inv_area: f32,
+    step_x: Vec2,
+}
+
+impl UvPlane {
+    fn new(stepper: &SingleStepper, uv: &[Vec2; 3], inv_area: f32) -> Self {
+        let d02 = uv[0] - uv[2];
+        let d12 = uv[1] - uv[2];
+        let sx = |i: usize| stepper.step[i].step.x as f32 * inv_area;
+        Self {
+            uv2: uv[2],
+            d02,
+            d12,
+            inv_area,
+            step_x: d02 * sx(0) + d12 * sx(1),
+        }
+    }
+
+    /// The coordinate at the pixel `start` columns into the stepper's current row.
+    fn at(&self, stepper: &SingleStepper, start: i64) -> Vec2 {
+        let w = |i: usize| (stepper.step[i].row + stepper.step[i].step.x * start) as f32 * self.inv_area;
+        self.uv2 + self.d02 * w(0) + self.d12 * w(1)
     }
 }
 

@@ -2016,7 +2016,7 @@ dependencies = [
 
 [[package]]
 name = "faro"
-version = "0.7.3"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -2052,7 +2052,7 @@ dependencies = [
 
 [[package]]
 name = "faro-settings"
-version = "0.7.3"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "faro",

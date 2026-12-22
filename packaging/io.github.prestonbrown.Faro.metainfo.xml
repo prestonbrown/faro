@@ -74,7 +74,9 @@
       <description>
         <ul>
           <li>About Faro at the end of the settings page shows the version, license and project links</li>
-          <li>With no windows open the switcher says "No open windows"</li>
+          <li>The list layout follows the Max width setting</li>
+          <li>With nothing to list, the grid and icons layouts say "No open windows"</li>
+          <li>faro hide reports an error when Faro is not running</li>
           <li>A user manual, man pages and a software center listing</li>
         </ul>
       </description>

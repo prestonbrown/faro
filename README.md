@@ -2,8 +2,8 @@
 
 # Faro
 
-Faro is an Alt+Tab window switcher for the COSMIC desktop. It shows a live preview of each open window, on
-every workspace.
+Faro is an Alt+Tab window switcher for the COSMIC desktop. It shows a preview of each open window, on every
+workspace.
 
 ![The fan layout](docs/screenshots/fan.png)
 
@@ -12,7 +12,7 @@ The [manual](docs/MANUAL.md) covers each layout, the settings, the keys and trou
 ## What it does
 
 - Six layouts: grid, icons, strip, list, carousel and fan
-- Search by typing part of a window title or app name
+- Search by typing part of a window title or app ID
 - Pinned apps and recently closed windows in the grid, icons and list layouts
 - Follows the COSMIC theme's colors, font, corner radii and high contrast setting
 - A settings window and a text config file

@@ -39,7 +39,7 @@ A quick tap of Alt+Tab switches to the previous window without showing the switc
 
 ![The switcher in the grid layout](screenshots/grid.png)
 
-With no windows open, the switcher says **No open windows**.
+With nothing to list, the grid and icons layouts say **No open windows**. The other layouts are empty.
 
 With Alt held you can also:
 
@@ -60,9 +60,10 @@ Use it from a panel button, a custom shortcut or a script.
 
 ## Searching
 
-With the switcher open, type part of a window title, app ID or app name. The list is filtered as you type and
-the matching text is highlighted. Words that start with what you typed come first. Backspace deletes a
-letter. Enter, or letting go of Alt, opens the selected entry.
+With the switcher open, type part of a window title or app ID, such as `firefox`. Pinned apps are also found
+by name. The list is filtered as you type and the matching text is highlighted. Words that start with what you
+typed come first. Backspace deletes a letter. Enter, or letting go of Alt, opens the selected entry. If
+nothing matches, letting go of Alt closes the switcher.
 
 ![Searching in the grid layout](screenshots/search.png)
 
@@ -87,27 +88,28 @@ Large app icons with the window title underneath, up to six in a row.
 
 ### Strip
 
-One row of icons, with the selected window's title below. More than 12 windows wrap to another row.
+Icons only, with the selected window's title below. A row holds up to 12.
 
 ![Strip layout](screenshots/strip.png)
 
 ### List
 
-One window per row, with its icon, title, the time since you last used it and its number. The list is up to
-760 pixels wide and scrolls with the selection.
+One window per row, with its icon, title, the time since you last used it and its number. The list is at
+most about 800 pixels wide and scrolls with the selection.
 
 ![List layout](screenshots/list.png)
 
 ### Carousel
 
-Thumbnails in a 3D row, with the selected window in front. A row of icons underneath shows the other windows.
+Thumbnails in a 3D row, with the selected window in front. A row of icons underneath has one for each
+window.
 
 ![Carousel layout](screenshots/carousel.png)
 
 ### Fan
 
-Thumbnails fanned out like playing cards. Other windows of the selected app are outlined, and a line under the
-title says when you last used the window.
+Thumbnails fanned out like playing cards, over the same row of icons. Other windows of the selected app are
+outlined, and a line under the title says when you last used the window.
 
 ![Fan layout](screenshots/fan.png)
 
@@ -142,7 +144,7 @@ Escape.
 | Setting | Default | What it does |
 |---|---|---|
 | Layout | Grid | The layout the switcher opens in |
-| Max width | 50% of screen | How wide the switcher may get, as a share of the screen or in pixels. The list layout is never wider than 760 pixels |
+| Max width | 50% of screen | How wide the switcher may get, as a share of the screen or in pixels. Each layout has a minimum width, 600 pixels or less. The list is at most about 800 pixels wide |
 | Blur behind switcher | On | Blurs the desktop behind the switcher |
 | Show delay (ms) | 150 | How long Alt+Tab must be held before the switcher appears. 0 shows it at once |
 
@@ -179,9 +181,11 @@ Faro at login. Turning it off gives the shortcuts back to COSMIC and stops start
 
 **Render backend** chooses what draws the switcher. **Default** and **Software** use the CPU and need the
 least memory. **Vulkan** and **Gl** use the graphics card and need more than 100 MB of extra memory; if no
-graphics driver works, Faro draws on the CPU. Faro restarts to apply a change, which empties Recently closed.
+graphics driver works, Faro draws on the CPU. Faro restarts to apply a change, which empties
+Recently closed and forgets the order of windows.
 
-**Reset** puts every setting back to its default, including the pinned apps.
+**Reset** puts every setting back to its default, including the pinned apps. It removes Faro's settings from the
+config file, with any comments you wrote among them. There is no undo.
 
 ### About
 
@@ -312,7 +316,8 @@ RUST_LOG=faro=debug faro daemon
 **Alt+Tab opens COSMIC's switcher.** Faro is not running, or the shortcut does not point at it. Run `faro`,
 then check **Use Faro for Alt+Tab** in the settings window.
 
-**``faro show: could not reach the daemon (is `faro daemon` running?)``** Start it with `faro`.
+**``faro show: could not reach the daemon (is `faro daemon` running?)``** Start it with `faro`. `faro hide` says
+the same.
 
 **`Another instance is already running.`** Faro is already running; there is nothing to start.
 

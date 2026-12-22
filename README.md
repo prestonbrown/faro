@@ -159,7 +159,7 @@ icon_size = 20
 thumbnail_height = 130
 ```
 
-Colors, the interface font, corner radii and high contrast come from your COSMIC theme. A `border_radius` you set here wins over the theme. `Default` and `Software` draw on the CPU, which keeps the daemon near 30 MB with two windows open and near 100 MB with twelve on a 5K screen. With twelve windows the fan and carousel take 6 ms per frame at the median and 9 ms at the 95th percentile on a 5120x2160 screen at 125% and on 3440x1440, using up to four threads while the switcher is open. Those figures are for a 32-thread machine without heavy load. With every core busy (30 busy-loop processes) they rise to 15-24 ms at the median and 23-33 ms at the 95th percentile; see `docs/memory.md`. `Vulkan` and `Gl` draw on the GPU, which adds about 120 MB to the daemon, and fall back to software rendering if no GPU is available. Theme changes (colors, font, radii, light or dark) apply to a running switcher without a restart.
+Colors, the interface font, corner radii and high contrast come from your COSMIC theme. A `border_radius` you set here wins over the theme. `Default` and `Software` draw on the CPU and use the least memory. `Vulkan` and `Gl` draw on the GPU, which adds about 120 MB, and fall back to software if no GPU is available. Theme changes (colors, font, radii, light or dark) apply to a running switcher without a restart.
 
 ## Requirements
 
@@ -188,13 +188,7 @@ Releases: bump `version` under `[workspace.package]` in `Cargo.toml`, commit, an
 
 ## Third-party code
 
-`vendor/egui_software_backend` is the [egui_software_backend](https://github.com/DGriffin91/egui_software_backend) 0.0.3 crate by DGriffin91, licensed MIT OR Apache-2.0; both license files are kept in that folder. It carries local changes:
-
-- Textured triangles and scaled rects sample in 16.16 fixed point with packed 8-bit lerps, and use an SSE2 four-texel blend inside the texture.
-- Textures are sampled at exact pixel centers, and texture coordinates come from exact edge weights.
-- Opaque pixels skip the destination read.
-- Rasterizing splits by primitive and tile row on a rayon thread pool.
-- The winit backend, examples and tests of the original are removed, and the code is formatted with Faro's rustfmt settings.
+`vendor/egui_software_backend` is the [egui_software_backend](https://github.com/DGriffin91/egui_software_backend) 0.0.3 crate by DGriffin91, licensed MIT OR Apache-2.0; both license files are kept in that folder. Faro's copy is changed for speed.
 
 ## Credits
 

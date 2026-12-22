@@ -791,7 +791,10 @@ mod tests {
         let file = TempFile::new("repair", Some("# mine\nextra = 1\nstyle = \"Grid\"\n"));
         let mut store = file.store();
         let banner = store.banner().unwrap();
-        assert!(banner.starts_with("Not using ") && banner.contains("line 3"), "{banner}");
+        assert!(
+            banner.starts_with("Not using ") && banner.contains("line 3"),
+            "{banner}"
+        );
         assert_eq!(banner, banner.trim_end(), "no blank line at the end");
 
         store.reset();

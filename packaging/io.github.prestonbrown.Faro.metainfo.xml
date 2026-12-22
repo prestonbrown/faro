@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.prestonbrown.Faro</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>LGPL-3.0-only</project_license>
+
+  <name>Faro</name>
+  <summary>Alt+Tab window switcher for COSMIC with live window previews</summary>
+
+  <developer id="io.github.prestonbrown">
+    <name>Preston Brown</name>
+  </developer>
+
+  <description>
+    <p>
+      Faro replaces the Alt+Tab switcher of the COSMIC desktop. It shows a preview
+      of each open window, on every workspace, in one of six layouts.
+    </p>
+    <ul>
+      <li>Grid, icons, strip, list, carousel and fan layouts</li>
+      <li>Type to search by window title or app</li>
+      <li>Pinned apps and recently closed windows in the grid, icons and list layouts</li>
+      <li>Follows the COSMIC theme's colors, font, corner radii and high contrast setting</li>
+      <li>A settings window, or a text config file</li>
+    </ul>
+    <p>
+      It requires the COSMIC desktop and makes no network connections.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">io.github.prestonbrown.Faro.desktop</launchable>
+
+  <url type="homepage">https://github.com/prestonbrown/faro</url>
+  <url type="bugtracker">https://github.com/prestonbrown/faro/issues</url>
+  <url type="vcs-browser">https://github.com/prestonbrown/faro</url>
+
+  <screenshots>
+    <screenshot type="default">
+      <caption>Grid layout with pinned apps and recently closed windows</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/faro/main/docs/screenshots/grid.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Fan layout</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/faro/main/docs/screenshots/fan.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Carousel layout</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/faro/main/docs/screenshots/carousel.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>List layout</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/faro/main/docs/screenshots/list.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Settings window</caption>
+      <image>https://raw.githubusercontent.com/prestonbrown/faro/main/docs/screenshots/settings.png</image>
+    </screenshot>
+  </screenshots>
+
+  <content_rating type="oars-1.1"/>
+
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+
+  <provides>
+    <binary>faro</binary>
+    <binary>faro-settings</binary>
+  </provides>
+
+  <releases>
+    <release version="0.9.1" date="2026-12-22">
+      <description>
+        <ul>
+          <li>About Faro at the end of the settings page shows the version, license and project links</li>
+          <li>With no windows open the switcher says "No open windows"</li>
+          <li>A user manual, man pages and a software center listing</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.9.0" date="2026-12-22">
+      <description>
+        <p>Follows the COSMIC theme's colors, interface font, corner radii and high contrast setting.</p>
+      </description>
+    </release>
+  </releases>
+</component>

@@ -492,7 +492,7 @@ impl App {
                 settings::item_row(vec![
                     widget::column::with_children(vec![
                         widget::text::body("Render backend").into(),
-                        widget::text::caption("Default draws on the CPU, near 30 MB hidden. Vulkan and Gl use the GPU, about 120 MB more. Faro restarts to apply it, which clears Recently closed").into(),
+                        widget::text::caption("Default and Software draw on the CPU and use the least memory. Vulkan and Gl use the GPU and over 100 MB more. Faro restarts to apply a change, which clears Recently closed").into(),
                     ])
                     .width(Length::Fill)
                     .into(),

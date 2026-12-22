@@ -1,0 +1,22 @@
+.TH FARO-SETTINGS 1 "December 2026" "faro 0.9.1" "User Commands"
+.SH NAME
+faro\-settings \- settings window for the Faro window switcher
+.SH SYNOPSIS
+.B faro\-settings
+.SH DESCRIPTION
+Opens Faro's settings window. Each change is saved to the config file at once and applied by the running switcher.
+If the window is already open, it is brought to the front.
+It takes no options.
+.PP
+.B faro
+and
+.B faro settings
+open the same window and also start the switcher if it is not running.
+.SH FILES
+.TP
+.I ~/.config/faro/faro.toml
+Settings. XDG_CONFIG_HOME replaces
+.I ~/.config
+when set.
+.SH SEE ALSO
+.BR faro (1)

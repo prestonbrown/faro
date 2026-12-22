@@ -16,21 +16,21 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Start the faro daemon
+    /// Run the switcher (normally started at login)
     Daemon,
 
-    /// Show the alt-tab window (requires daemon to be running)
+    /// Open the switcher (the daemon must be running)
     #[command(group(ArgGroup::new("direction").args(["next", "previous"])))]
     Show {
-        /// If already visible, navigate to the next option
+        /// If the switcher is already open, select the next window
         #[arg(long)]
         next: bool,
 
-        /// If already visible, navigate to the previous option
+        /// If the switcher is already open, select the previous window
         #[arg(long)]
         previous: bool,
 
-        /// Modifier keys that need to be held for the window to be shown
+        /// Keys that must stay held to keep the switcher open
         #[arg(long, value_enum, default_values_t = Daemon::DEFAULT_REQ_MODIFIER, value_delimiter = ',')]
         modifiers_held: Vec<Modifier>,
 

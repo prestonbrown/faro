@@ -1,0 +1,98 @@
+.TH FARO 1 "December 2026" "faro 0.9.1" "User Commands"
+.SH NAME
+faro \- Alt+Tab window switcher for the COSMIC desktop
+.SH SYNOPSIS
+.B faro
+.RB [ daemon " | " hide " | " settings " | " bind " | " unbind ]
+.br
+.B faro show
+.RB [ \-\-next " | " \-\-previous ]
+.RB [ \-\-style
+.IR STYLE ]
+.RB [ \-\-modifiers\-held
+.IR KEYS " | " \fB\-\-stay\-open\fR ]
+.br
+.B faro
+.RB [ \-\-version " | " \-\-help ]
+.SH DESCRIPTION
+Faro shows a preview of each open window and switches to the one you choose.
+A background process draws the switcher, and the other commands talk to it.
+Without a command,
+.B faro
+opens the settings window and starts the background process if it is not running.
+.SH COMMANDS
+.TP
+.B daemon
+Run the switcher in the foreground. Normally it is started at login.
+The first time it runs for a user in a COSMIC session, it binds Alt+Tab and Shift+Alt+Tab.
+.TP
+.B show
+Open the switcher. It exits with status 1 if the switcher is not running.
+.TP
+.B hide
+Close the switcher without switching.
+.TP
+.B settings
+Open the settings window,
+.BR faro\-settings (1).
+.TP
+.B bind
+Bind Alt+Tab to Faro and start it at login. A binding to another program is left alone.
+.TP
+.B unbind
+Give Alt+Tab back to COSMIC and stop starting Faro at login.
+.SH OPTIONS
+These belong to
+.BR show .
+.TP
+.BR \-\-next ", " \-\-previous
+If the switcher is already open, move the selection.
+.TP
+.BI \-\-style " STYLE"
+Use this layout for one opening:
+.BR grid ", " icons ", " strip ", " list ", " carousel " or " fan .
+.TP
+.BI \-\-modifiers\-held " KEYS"
+Keys that keep the switcher open while held, separated by commas:
+.BR ctrl ", " alt ", " shift ", " super .
+The default is
+.BR alt .
+.TP
+.B \-\-stay\-open
+Stay open when no key is held. Choose with Enter or a click, close with Escape.
+.SH FILES
+.TP
+.I ~/.config/faro/faro.toml
+Settings.
+.TP
+.I ~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/system_actions
+COSMIC's shortcuts, where the Alt+Tab binding is written. The file as it was is kept beside it as
+.IR system_actions.faro\-backup .
+.TP
+.I ~/.config/autostart/faro.desktop
+Starts Faro at login when it was not installed from the .deb, or turns off the package's entry after
+.BR "faro unbind" .
+.TP
+.I ~/.local/state/faro/setup\-done
+Marks that first-run setup has happened.
+.TP
+.I $XDG_RUNTIME_DIR/faro/.socket.sock
+Socket between the commands and the switcher.
+.PP
+XDG_CONFIG_HOME and XDG_STATE_HOME replace
+.I ~/.config
+and
+.I ~/.local/state
+when set.
+.SH ENVIRONMENT
+.TP
+.B RUST_LOG
+Log detail, for example
+.BR faro=debug .
+.TP
+.B TERMINAL
+Terminal used to start pinned or recently closed apps that run in a terminal.
+.SH SEE ALSO
+.BR faro\-settings (1)
+.PP
+The manual: https://github.com/prestonbrown/faro/blob/main/docs/MANUAL.md

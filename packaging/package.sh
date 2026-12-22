@@ -12,7 +12,9 @@ trap 'rm -rf "$stage"' EXIT
 
 # Tarball: the binary plus the files a user needs to read.
 mkdir -p "$stage/faro"
-cp target/release/faro target/release/faro-settings README.md LICENSE "$stage/faro/"
+mkdir -p "$stage/faro/docs"
+cp target/release/faro target/release/faro-settings README.md LICENSE packaging/faro.1 packaging/faro-settings.1 "$stage/faro/"
+cp -r docs/MANUAL.md docs/screenshots "$stage/faro/docs/"
 tar -C "$stage" -czf dist/faro-x86_64-linux.tar.gz faro
 
 # Debian package.
@@ -21,7 +23,14 @@ install -Dm755 target/release/faro "$deb/usr/bin/faro"
 install -Dm755 target/release/faro-settings "$deb/usr/bin/faro-settings"
 install -Dm644 packaging/io.github.prestonbrown.Faro.svg "$deb/usr/share/icons/hicolor/scalable/apps/io.github.prestonbrown.Faro.svg"
 install -Dm644 packaging/io.github.prestonbrown.Faro.desktop "$deb/usr/share/applications/io.github.prestonbrown.Faro.desktop"
+install -Dm644 packaging/io.github.prestonbrown.Faro.metainfo.xml "$deb/usr/share/metainfo/io.github.prestonbrown.Faro.metainfo.xml"
 install -Dm644 README.md "$deb/usr/share/doc/faro/README.md"
+install -Dm644 docs/MANUAL.md "$deb/usr/share/doc/faro/docs/MANUAL.md"
+cp -r docs/screenshots "$deb/usr/share/doc/faro/docs/"
+for page in faro faro-settings; do
+  install -d "$deb/usr/share/man/man1"
+  gzip -9n < "packaging/$page.1" > "$deb/usr/share/man/man1/$page.1.gz"
+done
 install -Dm644 LICENSE "$deb/usr/share/doc/faro/copyright"
 install -Dm644 packaging/faro-autostart.desktop "$deb/etc/xdg/autostart/faro.desktop"
 mkdir -p "$deb/DEBIAN"

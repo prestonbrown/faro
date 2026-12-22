@@ -361,7 +361,8 @@ impl Gui {
                     (Section::Closed, _) => ("Recently closed", bold(17.0), palette.text),
                     (Section::Windows, _) => {
                         let label = match (layout.entries.is_empty(), layout.query.is_empty()) {
-                            (true, _) => "No matching windows",
+                            (true, true) => "No open windows",
+                            (true, false) => "No matching windows",
                             (false, true) => "Open windows",
                             (false, false) => "Matching windows",
                         };

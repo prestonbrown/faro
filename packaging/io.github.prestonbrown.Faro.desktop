@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Faro
-Comment=Alt+Tab window switcher with live previews
+Comment=Alt+Tab window switcher with window previews
 Exec=faro
 Icon=io.github.prestonbrown.Faro
 Terminal=false

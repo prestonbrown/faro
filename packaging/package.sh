@@ -46,8 +46,8 @@ Depends: libc6 (>= 2.35), libxkbcommon0, libwayland-client0, procps
 Recommends: libvulkan1 | libegl1, libnotify-bin
 Maintainer: Preston Brown <pbrown@brown-house.net>
 Homepage: https://github.com/prestonbrown/faro
-Description: Alt+Tab window switcher for COSMIC with live window previews
- Faro shows a live preview of each open window and has six layouts: grid,
+Description: Alt+Tab window switcher for COSMIC with window previews
+ Faro shows a preview of each open window and has six layouts: grid,
  icons, strip, list, carousel and fan. Typing filters the list. Faro uses the
  COSMIC theme colors and fonts.
 CONTROL

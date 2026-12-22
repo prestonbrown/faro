@@ -384,7 +384,9 @@ impl Store {
                 true
             }
             Err(err) => {
-                self.load_error = Some(format!("Not using {}: {err:#}", path.display()));
+                // A TOML error ends with a line break.
+                let reason = format!("{err:#}");
+                self.load_error = Some(format!("Not using {}: {}", path.display(), reason.trim_end()));
                 false
             }
         }
@@ -788,7 +790,9 @@ mod tests {
     fn reset_repairs_a_file_with_a_bad_value_and_clears_the_banner() {
         let file = TempFile::new("repair", Some("# mine\nextra = 1\nstyle = \"Grid\"\n"));
         let mut store = file.store();
-        assert!(store.banner().is_some());
+        let banner = store.banner().unwrap();
+        assert!(banner.starts_with("Not using ") && banner.contains("line 3"), "{banner}");
+        assert_eq!(banner, banner.trim_end(), "no blank line at the end");
 
         store.reset();
 

@@ -2,12 +2,13 @@
 
 use super::*;
 
-/// Colors come from the COSMIC theme (accent, light/dark); these are sizes.
+/// Colors and, unless set here, corner radii come from the COSMIC theme; these are sizes.
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq)]
 #[serde(default)]
 pub struct WindowConfig {
     pub padding: u32,
-    pub border_radius: f32,
+    /// Corner radius in px; unset follows the COSMIC theme.
+    pub border_radius: Option<f32>,
     pub gap: [u32; 2],
     /// If 1-100, the maximum width as a percentage of the monitor's width.
     /// If > 100, an absolute maximum in px.
@@ -52,7 +53,7 @@ impl Default for WindowConfig {
     fn default() -> Self {
         Self {
             padding: 18,
-            border_radius: 14.0,
+            border_radius: None,
             gap: [14, 14],
             max_width: 50,
             blur: true,
@@ -65,7 +66,8 @@ impl Default for WindowConfig {
 #[serde(default)]
 pub struct ItemConfig {
     pub padding: u32,
-    pub border_radius: f32,
+    /// Corner radius in px; unset follows the COSMIC theme.
+    pub border_radius: Option<f32>,
     pub border_width: u32,
     pub icon_size: u32,
     pub thumbnail_height: u32,
@@ -75,7 +77,7 @@ impl Default for ItemConfig {
     fn default() -> Self {
         Self {
             padding: 8,
-            border_radius: 10.0,
+            border_radius: None,
             border_width: 2,
             icon_size: 20,
             thumbnail_height: 130,

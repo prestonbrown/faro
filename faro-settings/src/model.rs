@@ -83,16 +83,22 @@ impl NumField {
         }
     }
 
-    /// The value as the file has it, even when it lies outside `range`.
+    /// The value as the file has it, even when it lies outside `range`. A radius
+    /// the file leaves out reads as the COSMIC theme's.
     pub fn get(self, config: &Config) -> i32 {
+        let theme = faro::theme::Palette::load;
         let value = match self {
             NumField::MaxWidth => i64::from(config.window.max_width),
             NumField::WindowPadding => i64::from(config.window.padding),
-            NumField::WindowRadius => config.window.border_radius.round() as i64,
+            NumField::WindowRadius => config
+                .window
+                .border_radius
+                .unwrap_or_else(|| theme().window_radius)
+                .round() as i64,
             NumField::GapHorizontal => i64::from(config.window.gap[0]),
             NumField::GapVertical => i64::from(config.window.gap[1]),
             NumField::CardPadding => i64::from(config.item.padding),
-            NumField::CardRadius => config.item.border_radius.round() as i64,
+            NumField::CardRadius => config.item.border_radius.unwrap_or_else(|| theme().item_radius).round() as i64,
             NumField::BorderWidth => i64::from(config.item.border_width),
             NumField::IconSize => i64::from(config.item.icon_size),
             NumField::ThumbnailHeight => i64::from(config.item.thumbnail_height),
@@ -110,11 +116,11 @@ impl NumField {
         match self {
             NumField::MaxWidth => config.window.max_width = value as u32,
             NumField::WindowPadding => config.window.padding = value as u32,
-            NumField::WindowRadius => config.window.border_radius = value as f32,
+            NumField::WindowRadius => config.window.border_radius = Some(value as f32),
             NumField::GapHorizontal => config.window.gap[0] = value as u32,
             NumField::GapVertical => config.window.gap[1] = value as u32,
             NumField::CardPadding => config.item.padding = value as u32,
-            NumField::CardRadius => config.item.border_radius = value as f32,
+            NumField::CardRadius => config.item.border_radius = Some(value as f32),
             NumField::BorderWidth => config.item.border_width = value as u32,
             NumField::IconSize => config.item.icon_size = value as u32,
             NumField::ThumbnailHeight => config.item.thumbnail_height = value as u32,
@@ -130,14 +136,17 @@ impl NumField {
             NumField::WindowPadding => (&["window", "padding"], i64::from(config.window.padding).into()),
             NumField::WindowRadius => (
                 &["window", "border_radius"],
-                f64::from(config.window.border_radius).into(),
+                f64::from(config.window.border_radius.unwrap_or_default()).into(),
             ),
             NumField::GapHorizontal | NumField::GapVertical => {
                 let gap: toml_edit::Array = config.window.gap.iter().map(|g| i64::from(*g)).collect();
                 (&["window", "gap"], gap.into())
             }
             NumField::CardPadding => (&["item", "padding"], i64::from(config.item.padding).into()),
-            NumField::CardRadius => (&["item", "border_radius"], f64::from(config.item.border_radius).into()),
+            NumField::CardRadius => (
+                &["item", "border_radius"],
+                f64::from(config.item.border_radius.unwrap_or_default()).into(),
+            ),
             NumField::BorderWidth => (&["item", "border_width"], i64::from(config.item.border_width).into()),
             NumField::IconSize => (&["item", "icon_size"], i64::from(config.item.icon_size).into()),
             NumField::ThumbnailHeight => (

@@ -65,6 +65,7 @@ pub struct Gui {
     pending_textures: TexturesDelta,
     icons: HashMap<String, TextureHandle>,
     palette: Palette,
+    font_family: Option<String>,
 
     icon_resizer: ImageResizer<String>,
     icon_worker: IconWorker,
@@ -86,7 +87,8 @@ impl Gui {
     pub fn new(config: &Config) -> Self {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let context = Context::default();
-        theme::install_system_font(&context);
+        let font_family = theme::interface_font();
+        theme::install_system_font(&context, font_family.as_deref());
 
         let mut gui = Self {
             egui_ctx: context,
@@ -96,18 +98,28 @@ impl Gui {
             pending_textures: TexturesDelta::default(),
             icons: HashMap::new(),
             palette: Palette::load(),
+            font_family,
             icon_resizer: ImageResizer::new(),
             icon_worker: IconWorker::new(),
             event_rx,
             event_tx,
         };
         gui.update_from_config(config);
+        gui.state
+            .set_theme_radii(gui.palette.window_radius, gui.palette.item_radius);
         gui
     }
 
-    /// Rereads the COSMIC theme colors; the next frame draws with them.
+    /// Rereads the COSMIC theme (colors, radii, font); the next frame draws with it.
     pub fn reload_palette(&mut self) {
         self.palette = Palette::load();
+        self.state
+            .set_theme_radii(self.palette.window_radius, self.palette.item_radius);
+        let font_family = theme::interface_font();
+        if font_family != self.font_family {
+            theme::install_system_font(&self.egui_ctx, font_family.as_deref());
+            self.font_family = font_family;
+        }
     }
 
     /// Picks up icons that changed on disk since they were loaded.

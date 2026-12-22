@@ -7,6 +7,11 @@ impl GuiState {
         self.keeping_selection(|state| state.layout_params.update_from_config(config));
     }
 
+    /// Sets the COSMIC theme's corner radii, which apply where the config has none.
+    pub fn set_theme_radii(&mut self, window: f32, item: f32) {
+        self.layout_params.set_theme_radii(window, item);
+    }
+
     /// Replaces the pinned apps shown in the grid, icons and list layouts.
     pub fn set_pinned(&mut self, pinned: Vec<PinnedApp>) {
         self.keeping_selection(|state| state.pinned = pinned);

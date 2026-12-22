@@ -20,18 +20,34 @@ pub struct LayoutParams {
     pub(super) min_window_width: u32,
     pub preview_corner_radius: f32,
     pub default_style: Style,
+    /// Radii the config sets: window, then card. They win over the theme's.
+    configured_radii: [Option<f32>; 2],
+    /// The COSMIC theme's radii: window, then card.
+    theme_radii: [f32; 2],
 }
 
 impl LayoutParams {
+    /// Sets the COSMIC theme's corner radii, which apply where the config has none.
+    pub fn set_theme_radii(&mut self, window: f32, item: f32) {
+        self.theme_radii = [window, item];
+        self.resolve_radii();
+    }
+
+    fn resolve_radii(&mut self) {
+        let [window, item] = self.configured_radii;
+        self.window_corner_radius = window.unwrap_or(self.theme_radii[0]);
+        self.item_corner_radius = item.unwrap_or(self.theme_radii[1]);
+    }
+
     pub fn update_from_config(&mut self, config: &Config) {
-        self.window_corner_radius = config.window.border_radius;
+        self.configured_radii = [config.window.border_radius, config.item.border_radius];
+        self.resolve_radii();
         self.window_padding = config.window.padding;
         [self.items_horizontal_gap, self.items_vertical_gap] = config.window.gap;
         self.window_max_width = config.window.max_width();
         self.blur = config.window.blur;
 
         self.item_padding = config.item.padding;
-        self.item_corner_radius = config.item.border_radius;
         self.item_stroke = config.item.border_width;
         self.icon_size = config.item.icon_size;
         self.thumbnail_height = config.item.thumbnail_height;
@@ -59,6 +75,8 @@ impl Default for LayoutParams {
             min_window_width: 520,
             preview_corner_radius: 6.0,
             default_style: Style::Grid,
+            configured_radii: [None; 2],
+            theme_radii: [14.0, 10.0],
         };
         params.update_from_config(&Config::default());
         params
@@ -286,4 +304,29 @@ pub struct LayoutResult<'a> {
     pub hovered_item: Option<usize>,
     pub params: &'a LayoutParams,
     pub computed: &'a LayoutComputed,
+}
+
+#[cfg(test)]
+mod radius_tests {
+    use super::*;
+
+    #[test]
+    fn theme_radii_apply_until_the_config_sets_one() {
+        let mut params = LayoutParams::default();
+        params.set_theme_radii(2.0, 1.0);
+        assert_eq!((params.window_corner_radius, params.item_corner_radius), (2.0, 1.0));
+
+        let mut config = Config::default();
+        config.window.border_radius = Some(20.0);
+        params.update_from_config(&config);
+        assert_eq!((params.window_corner_radius, params.item_corner_radius), (20.0, 1.0));
+
+        // A later theme change leaves the configured radius alone.
+        params.set_theme_radii(16.0, 8.0);
+        assert_eq!((params.window_corner_radius, params.item_corner_radius), (20.0, 8.0));
+
+        // Removing the setting from the file hands the radius back to the theme.
+        params.update_from_config(&Config::default());
+        assert_eq!((params.window_corner_radius, params.item_corner_radius), (16.0, 8.0));
+    }
 }

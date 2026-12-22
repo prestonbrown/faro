@@ -284,7 +284,7 @@ mod tests {
         assert!(text.contains("# roomy"), "{text}");
         let config = load_config(&dir.file()).unwrap();
         assert_eq!(config.window.padding, 30);
-        assert_eq!(config.window.border_radius, 6.0);
+        assert_eq!(config.window.border_radius, Some(6.0));
     }
 
     #[test]

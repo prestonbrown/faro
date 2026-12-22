@@ -105,7 +105,7 @@ async fn run() {
         }
         Commands::Hide => {
             if let Err(err) = FaroIpc::send_command(IpcCommand::Hide).await {
-                tracing::warn!("Please check if the faro daemon is running. Error: {}", err);
+                unreachable_daemon("hide", &err);
             }
         }
         Commands::Show {
@@ -133,15 +133,18 @@ async fn run() {
             .await
             {
                 Ok(response) => tracing::info!("{:?}", response),
-                Err(err) => {
-                    // Non-zero exit lets the Alt+Tab binding fall back to COSMIC's switcher.
-                    tracing::warn!("Please check if the faro daemon is running. Error: {}", err);
-                    eprintln!("faro show: could not reach the daemon (is `faro daemon` running?): {err}");
-                    std::process::exit(1);
-                }
+                // The non-zero exit lets the Alt+Tab binding fall back to COSMIC's switcher.
+                Err(err) => unreachable_daemon("show", &err),
             }
         }
     }
+}
+
+/// Ends `faro <command>` with an error when the daemon does not answer.
+fn unreachable_daemon(command: &str, err: &impl std::fmt::Display) -> ! {
+    tracing::warn!("Please check if the faro daemon is running. Error: {}", err);
+    eprintln!("faro {command}: could not reach the daemon (is `faro daemon` running?): {err}");
+    std::process::exit(1)
 }
 
 /// Opens the settings window, starting the daemon first if it does not

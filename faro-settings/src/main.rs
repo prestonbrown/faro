@@ -312,7 +312,13 @@ impl App {
         let space = cosmic::theme::spacing();
         let mut page = vec![];
         if let Some(error) = self.store.banner() {
-            page.push(widget::warning(error.to_owned()).into());
+            page.push(
+                widget::container(widget::text::body(error.to_owned()))
+                    .class(cosmic::theme::Container::custom(widget::warning::warning_container))
+                    .padding(space.space_xs)
+                    .width(Length::Fill)
+                    .into(),
+            );
         }
         page.push(self.switcher_section());
         page.push(self.pinned_section());

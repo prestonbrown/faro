@@ -308,7 +308,9 @@ impl GuiState {
     }
 
     fn layout_list(&mut self) -> LayoutComputed {
-        let content_width = metrics::LIST_WIDTH;
+        let content_width = metrics::LIST_WIDTH
+            .min(self.content_max_width() as f32)
+            .max(metrics::LIST_MIN_WIDTH);
         let (search_rect, _, _) = self.header(content_width);
         let top = search_rect.max.y + 10.0;
         let max_height = metrics::LIST_MAX_ROWS as f32 * metrics::LIST_ROW;
@@ -710,6 +712,19 @@ mod tests {
         let rects = &layout.computed.item_rects;
         assert!(rects[0].max.y <= rects[2].min.y, "pinned above windows");
         assert!(rects[4].max.y <= rects[5].min.y, "windows above closed");
+    }
+
+    #[test]
+    fn list_width_follows_max_width_between_its_own_bounds() {
+        let mut state = state_with(&[("a", "x"), ("b", "y")]);
+        state.set_style_override(Some(Style::List));
+        state.layout_params.window_padding = 20;
+        for (max, window) in [(2000, 800), (600, 600), (200, 460)] {
+            state.layout_params.window_max_width = MaxWidth::Pixels(max);
+            let layout = state.calculate_layout();
+            assert_eq!(layout.computed.window_width, window, "max width {max}");
+            assert!(layout.computed.item_rects[1].max.x <= window as f32 - 20.0);
+        }
     }
 
     #[test]

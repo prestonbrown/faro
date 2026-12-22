@@ -94,6 +94,8 @@ pub mod metrics {
     pub const STRIP_MAX_COLUMNS: u32 = 12;
     pub const CAPTION_HEIGHT: f32 = 44.0;
     pub const LIST_WIDTH: f32 = 760.0;
+    /// Room for the toolbar and a usable search box.
+    pub const LIST_MIN_WIDTH: f32 = 420.0;
     pub const LIST_ROW: f32 = 48.0;
     pub const LIST_MAX_ROWS: usize = 16;
     pub const LIST_ICON: f32 = 28.0;

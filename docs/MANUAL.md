@@ -93,8 +93,8 @@ One row of icons, with the selected window's title below. More than 12 windows w
 
 ### List
 
-One window per row, with its icon, title, the time since you last used it and its number. The list is a fixed
-width and scrolls with the selection.
+One window per row, with its icon, title, the time since you last used it and its number. The list is up to
+760 pixels wide and scrolls with the selection.
 
 ![List layout](screenshots/list.png)
 
@@ -142,7 +142,7 @@ Escape.
 | Setting | Default | What it does |
 |---|---|---|
 | Layout | Grid | The layout the switcher opens in |
-| Max width | 50% of screen | How wide the switcher may get, as a share of the screen or in pixels. The list layout ignores it |
+| Max width | 50% of screen | How wide the switcher may get, as a share of the screen or in pixels. The list layout is never wider than 760 pixels |
 | Blur behind switcher | On | Blurs the desktop behind the switcher |
 | Show delay (ms) | 150 | How long Alt+Tab must be held before the switcher appears. 0 shows it at once |
 

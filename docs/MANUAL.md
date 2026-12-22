@@ -44,7 +44,7 @@ With nothing to list, the grid and icons layouts say **No open windows**. The ot
 With Alt held you can also:
 
 - move with the arrow keys
-- press Alt+` to step through the windows of the selected app, or Alt+Shift+` to step back
+- press Alt+\` to step through the windows of the selected app, or Alt+Shift+\` to step back
 - press 1 to 9 to switch to the window with that number
 - click a window to switch to it
 

@@ -3,7 +3,7 @@ members = [".", "faro-settings"]
 exclude = ["vendor/egui_software_backend"]
 
 [workspace.package]
-version = "0.8.0"
+version = "0.9.0"
 
 [package]
 name = "faro"

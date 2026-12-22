@@ -13,11 +13,13 @@ use cosmic::{
     Element,
     app::{Core, Settings, Task},
     iced::{Alignment, Length, Size},
-    widget::{self, settings},
+    widget::{self, ContextDrawer, about::About, settings},
 };
 use faro::{config_worker, icon_helper::IconHelper, launch, setup};
 use model::{AppChoice, NumField, PinOp, Store, WidthUnit};
 
+const NAME: &str = "Faro";
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const ICON_SIZE: u16 = 28;
 /// How often the file is checked for edits made elsewhere.
 const FILE_POLL: Duration = Duration::from_secs(1);
@@ -58,6 +60,8 @@ enum Message {
     ShowSwitcher,
     /// `faro show` finished; the text is why it failed.
     ShowSwitcherDone(Option<String>),
+    ToggleAbout,
+    OpenUrl(String),
     /// Time to look for edits made to the file elsewhere.
     CheckFile,
 }
@@ -81,6 +85,22 @@ struct App {
     bound: bool,
     /// Under the Alt+Tab toggle: why turning it on did not take effect.
     alt_tab_note: Option<String>,
+    about: About,
+}
+
+fn about() -> About {
+    About::default()
+        .name(NAME)
+        .icon(widget::icon::from_name(launch::SETTINGS_APP_ID))
+        .version(env!("CARGO_PKG_VERSION"))
+        .author("Preston Brown")
+        .comments("Alt+Tab window switcher for COSMIC with live window previews")
+        .license("LGPL-3.0-only")
+        .license_url("https://spdx.org/licenses/LGPL-3.0-only")
+        .links([
+            ("Repository", REPOSITORY.to_owned()),
+            ("Support", format!("{REPOSITORY}/issues")),
+        ])
 }
 
 impl App {
@@ -157,6 +177,7 @@ impl cosmic::Application for App {
             picker: None,
             bound: setup::is_bound_for_user(),
             alt_tab_note: None,
+            about: about(),
         };
         app.rebuild_pinned_rows();
         let title = app.set_window_title("Faro Settings".into(), app.core.main_window_id().unwrap());
@@ -194,6 +215,19 @@ impl cosmic::Application for App {
             Some(id) => cosmic::iced::window::gain_focus(id),
             None => Task::none(),
         }
+    }
+
+    /// Asked for only while the drawer is on screen.
+    fn context_drawer(&self) -> ContextDrawer<'_, Message> {
+        widget::context_drawer(
+            widget::about(&self.about, |url| Message::OpenUrl(url.to_owned())),
+            Message::ToggleAbout,
+        )
+    }
+
+    fn on_escape(&mut self) -> Task<Message> {
+        self.core.set_show_context(false);
+        Task::none()
     }
 
     fn subscription(&self) -> cosmic::iced::Subscription<Message> {
@@ -242,6 +276,15 @@ impl cosmic::Application for App {
                 });
             }
             Message::ShowSwitcherDone(error) => self.store.report(error),
+            Message::ToggleAbout => {
+                let show = !self.core.show_context();
+                self.core.set_show_context(show);
+            }
+            Message::OpenUrl(url) => {
+                let opened = launch::spawn_detached(std::process::Command::new("xdg-open").arg(&url));
+                self.store
+                    .report(opened.err().map(|err| format!("Could not open {url}: {err}")));
+            }
             Message::CheckFile => {
                 let before = self.store.config().pinned.clone();
                 if self.store.refresh_if_changed() && self.store.config().pinned != before {
@@ -276,6 +319,7 @@ impl App {
         page.push(self.appearance_section());
         page.push(self.alt_tab_section());
         page.push(self.advanced_section());
+        page.push(about_entry());
         settings::view_column(page).spacing(space.space_m).into()
     }
 
@@ -465,6 +509,13 @@ impl App {
     }
 }
 
+/// The last row of the page: opens and closes the About drawer.
+fn about_entry<'a>() -> Element<'a, Message> {
+    settings::section()
+        .add(widget::list::button(widget::text::body(format!("About {NAME}…"))).on_press(Message::ToggleAbout))
+        .into()
+}
+
 /// An app's icon, or blank space of the same size when it has none.
 fn app_icon<'a>(path: Option<&Path>) -> Element<'a, Message> {
     match path {
@@ -472,5 +523,45 @@ fn app_icon<'a>(path: Option<&Path>) -> Element<'a, Message> {
             .size(ICON_SIZE)
             .into(),
         None => widget::Space::new().width(ICON_SIZE).height(ICON_SIZE).into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cosmic::Application as _;
+
+    fn app(dir: &Path) -> App {
+        App {
+            core: Core::default(),
+            store: Store::open(Some(dir.join("faro.toml"))),
+            apps: Vec::new(),
+            pinned_rows: Vec::new(),
+            picker: None,
+            bound: false,
+            alt_tab_note: None,
+            about: about(),
+        }
+    }
+
+    #[test]
+    fn the_about_entry_opens_and_closes_the_drawer() {
+        let mut app = app(Path::new("/nonexistent"));
+        assert!(!app.core.show_context());
+        let _ = app.update(Message::ToggleAbout);
+        assert!(app.core.show_context());
+        let _ = app.update(Message::ToggleAbout);
+        assert!(!app.core.show_context());
+        let _ = app.update(Message::ToggleAbout);
+        let _ = app.on_escape();
+        assert!(!app.core.show_context());
+    }
+
+    #[test]
+    fn about_shows_the_workspace_version() {
+        let manifest: toml::Table = toml::from_str(include_str!("../../Cargo.toml")).unwrap();
+        let version = manifest["workspace"]["package"]["version"].as_str().unwrap();
+        let shown = format!("{:?}", about());
+        assert!(shown.contains(&format!("version: Some({version:?})")), "{shown}");
     }
 }

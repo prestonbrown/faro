@@ -133,6 +133,7 @@ Open Faro from the app launcher to change its settings. The gear in the switcher
 - It covers the layout, maximum width, show delay, blur, pinned apps, sizes, the Alt+Tab binding and the render backend.
 - "Reset to defaults" removes the keys Faro owns and keeps the rest of the file.
 - "Show switcher" opens the switcher so you can see a change.
+- "About Faro…", at the end of the page, shows the version, license and project links.
 
 ## Configuration
 

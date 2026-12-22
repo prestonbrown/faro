@@ -37,20 +37,60 @@ With 12 windows (capture buffers are kept while hidden), hidden RSS is larger:
 
 Of the 103 MB, about 46 MB is the capture buffers, 31 MB heap and 9 MB the binary.
 
-Render time per frame, 12 windows, while stepping through the selection (median / p95 / max ms).
-vdesk's compositor delivers frames every 32-48 ms, so these are render costs, not
-a 60 Hz measurement; a frame has 16.7 ms at 60 Hz.
+Render time per frame, 12 windows, while stepping through the selection (median / p95 / max ms),
+measured in vdesk from the daemon's trace log (`render requested` to `render complete`).
+vdesk's compositor delivers frames every 32 ms, so these are render costs, not a 60 Hz
+measurement; a frame has 16.7 ms at 60 Hz.
 
 | Screen, renderer | grid | fan | carousel |
 |---|---|---|---|
-| 5120x2160 at 125%, Software | 2.1 / 3.6 / 12.6 | 21.8 / 25.1 / 28.5 | 26.8 / 29.2 / 36.4 |
-| 5120x2160 at 125%, Vulkan | 0.5 / 32.0 / 44.8 | 2.3 / 31.9 / 32.1 | 1.0 / 32.0 / 32.1 |
-| 3440x1440 at 100%, Software | 2.6 / 6.0 / 21.1 | 42.8 / 63.7 / 78.1 | 58.7 / 68.8 / 105.3 |
-| 3440x1440 at 100%, Vulkan | 1.4 / 24.0 / 35.2 | 3.9 / 17.9 / 33.4 | 2.0 / 15.8 / 32.9 |
+| 5120x2160 at 125%, Software | 1.7 / 2.5 / 11.4 | 5.6 / 6.9 / 15.9 | 5.5 / 6.7 / 7.6 |
+| 5120x2160 at 125%, Software before the speed-up | 8.7 / 14.3 / 30.1 | 53.3 / 67.7 / 80.0 | 61.1 / 70.2 / 86.5 |
+| 3440x1440 at 100%, Software | 1.8 / 2.6 / 6.6 | 6.3 / 9.3 / 16.9 | 5.9 / 8.5 / 20.3 |
+| 3440x1440 at 100%, Software before the speed-up | 4.4 / 15.6 / 29.1 | 24.4 / 31.5 / 45.3 | 29.2 / 39.4 / 57.1 |
 
-Software misses 60 Hz in fan and carousel on both screens, and the Vulkan p95 near 32 ms is
-vdesk's frame callback pacing. The machine was shared during the runs, which inflates the
-software numbers.
+The "before" rows were measured with the same script on the same day while the machine was
+loaded by other builds, so they are higher than the earlier table (fan 21.8, carousel 26.8 at 5K)
+and 5K is not faster than 3440 in them for any reason but load: the switcher window is the same
+size in points on both screens, so a 3440x1440 buffer (1536x622) has fewer pixels than the 5K one
+(1920x778).
+
+Render time under load (`swbench`, 5120x2160 at 125%, four raster threads, 12 windows, wall time of the
+raster step, median / p95 / max ms; median of three runs each). The synthetic load is 30 busy-loop
+processes on a 32-thread machine; "none" adds no load, but other builds were running (1-minute load 18-24).
+
+| Load | Raster thread scheduling | fan | carousel |
+|---|---|---|---|
+| none (machine load 18-24) | default | 6.4 / 9.1 / 16.9 | 7.5 / 8.9 / 11.7 |
+| none (machine load 18-24) | nice -10, 100 us slice | 5.9 / 7.7 / 9.7 | 7.9 / 9.4 / 14.0 |
+| 30 busy loops at nice 0 (load 19-37) | default | 20.5 / 32.8 / 40.8 | 28.3 / 45.2 / 56.1 |
+| 30 busy loops at nice 0 (load 19-37) | nice -10, 100 us slice | 14.9 / 23.3 / 39.0 | 23.8 / 33.0 / 53.7 |
+| 30 busy loops at nice 10 (load 36-37) | default | 16.0 / 23.7 / 36.9 | 24.9 / 35.9 / 49.5 |
+| 30 busy loops at nice 10 (load 36-37) | nice -10, 100 us slice | 14.5 / 24.0 / 38.4 | 20.7 / 34.9 / 52.8 |
+
+The raster threads set a nice value of -10 and a 100 us time slice when the kernel allows it
+(`RLIMIT_NICE`; the slice needs no privilege). That shortens fan and carousel frames under load by
+10-30 % at the median, but not to 60 Hz: with every core busy a frame still waits for a core and shares
+it with a hyper-threaded sibling. Nice alone (-5, -10) and the slice alone each gave less than both
+together; setting them on the thread that builds the frame as well made no difference, so only the raster
+threads are touched. Run-queue wait of a raster thread (`/proc/PID/task/TID/schedstat`) was 2.5 s
+against 1.1 s of CPU in 4 s of the default run under nice-0 load, and 1.5 s against 1.9 s with the settings.
+
+Where the time went (callgrind on a synthetic frame sequence, `examples/swbench.rs`): about half of a
+fan or carousel frame was bilinear texture sampling in the per-pixel float path, then triangle row
+setup (a fan thumbnail was about 600 triangles), then the per-primitive tile cache. The fixes, in order:
+
+1. `vendor/egui_software_backend`: the upstream 0.0.3 crate, vendored. Textured rows sample in
+   16.16 fixed point with packed 8-bit lerps, SSE2 for the four-texel blend inside the texture,
+   no destination read for opaque pixels, and texture coordinates taken from exact edge weights.
+2. Fan cards use flat meshes (an affine mapping needs no grid lines), carousel cards subdivide
+   across only.
+3. Rasterizing runs on a pool of up to four threads that exists only while the switcher is shown.
+
+`swbench` (same frames, same process, 5K window, wall time of the raster step, four threads):
+fan 6.5 ms and carousel 8.5 ms against 33.8 and 47.2 ms for upstream. Against the GPU renderer in vdesk,
+thumbnails match; the remaining differences are the GPU's anti-aliased card outlines and text edges.
+Hidden RSS with 12 windows at 5K after six shows and 20 s idle: 88.6 MB, against 88.7 MB before.
 
 What held the memory: the GPU driver stack (Vulkan/GL libraries and wgpu, about 140 MB of
 file-backed pages and 20 MB of heap), and one tokio worker thread per core (32 here), each
@@ -58,9 +98,8 @@ with a stack and its own malloc arena.
 
 How the code keeps it down:
 
-1. `render_backend = "Default"` draws fan and carousel on the GPU and the other layouts in
-   software. Changing the layout in the config restarts the daemon when the switcher is
-   hidden. `Vulkan`, `Gl` and `Software` force one renderer for every layout.
+1. `render_backend = "Default"` is the software renderer for every layout. Changing the backend
+   in the config restarts the daemon when the switcher is hidden. `Vulkan` and `Gl` use the GPU.
 2. The runtime has two worker threads and at most four blocking threads; malloc arenas are
    capped at two (`src/main.rs`, `src/memory.rs`).
 3. Hiding the switcher drops its buffer and surface, then trims the heap (`malloc_trim`).

@@ -34,6 +34,15 @@ struct CardSpec<'a> {
     title_scale: f32,
     badge: Option<usize>,
     age: String,
+    /// The mapping is affine (a fan card), so flat grids draw it exactly.
+    affine: bool,
+}
+
+impl CardSpec<'_> {
+    /// `columns` segments across for perspective cards; affine cards need none.
+    fn grid(&self, columns: usize) -> Grid {
+        if self.affine { Grid::FLAT } else { Grid::across(columns) }
+    }
 }
 
 const STAGE_RADIUS: f32 = 12.0;
@@ -53,7 +62,7 @@ fn draw_warped_card(ui: &Ui, painter: &Painter, ctx: &DrawCtx, spec: &CardSpec, 
         STAGE_RADIUS,
         Fill::Solid(card_color),
         map,
-        12,
+        spec.grid(12),
     )));
 
     let thumb_local = Rect::from_min_max(pos2(pad, spec.header), pos2(spec.size.x - pad, spec.size.y - pad));
@@ -64,7 +73,13 @@ fn draw_warped_card(ui: &Ui, painter: &Painter, ctx: &DrawCtx, spec: &CardSpec, 
                 uv: Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                 tint: spec.tint,
             };
-            painter.add(Shape::mesh(warped_rounded_rect(thumb_local, 6.0, fill, map, 16)));
+            painter.add(Shape::mesh(warped_rounded_rect(
+                thumb_local,
+                6.0,
+                fill,
+                map,
+                spec.grid(16),
+            )));
         }
         None => {
             painter.add(Shape::mesh(warped_rounded_rect(
@@ -72,7 +87,7 @@ fn draw_warped_card(ui: &Ui, painter: &Painter, ctx: &DrawCtx, spec: &CardSpec, 
                 6.0,
                 Fill::Solid(tint(palette.field, spec.tint)),
                 map,
-                6,
+                spec.grid(6),
             )));
             if let Some(icon) = ctx.icon(spec.item) {
                 let icon_local = Rect::from_center_size(thumb_local.center(), Vec2::splat(thumb_local.height() * 0.35));
@@ -81,7 +96,13 @@ fn draw_warped_card(ui: &Ui, painter: &Painter, ctx: &DrawCtx, spec: &CardSpec, 
                     uv: Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                     tint: spec.tint,
                 };
-                painter.add(Shape::mesh(warped_rounded_rect(icon_local, 0.0, fill, map, 4)));
+                painter.add(Shape::mesh(warped_rounded_rect(
+                    icon_local,
+                    0.0,
+                    fill,
+                    map,
+                    spec.grid(4),
+                )));
             }
         }
     }
@@ -96,7 +117,7 @@ fn draw_warped_card(ui: &Ui, painter: &Painter, ctx: &DrawCtx, spec: &CardSpec, 
             4.0,
             Fill::Solid(tint(palette.accent, spec.tint)),
             map,
-            2,
+            spec.grid(2),
         )));
         if let Some(angle) = spec.title_angle {
             let job = text_job(
@@ -118,7 +139,13 @@ fn draw_warped_card(ui: &Ui, painter: &Painter, ctx: &DrawCtx, spec: &CardSpec, 
             uv: Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
             tint: spec.tint,
         };
-        painter.add(Shape::mesh(warped_rounded_rect(icon_local, 0.0, fill, map, 2)));
+        painter.add(Shape::mesh(warped_rounded_rect(
+            icon_local,
+            0.0,
+            fill,
+            map,
+            spec.grid(2),
+        )));
         x += 28.0;
     }
     let Some(angle) = spec.title_angle else { return };
@@ -238,7 +265,7 @@ pub(super) fn draw_carousel(
                 uv: Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                 tint: depth_tint(d, 3.5, 3.0),
             };
-            let mut mesh = warped_rounded_rect(thumb_local, 6.0, fill, &mirror, 12);
+            let mut mesh = warped_rounded_rect(thumb_local, 6.0, fill, &mirror, Grid { columns: 12, rows: 6 });
             let (top, bottom) = (mirror(pos2(0.0, size.y)).y, mirror(pos2(0.0, header)).y);
             for vertex in &mut mesh.vertices {
                 let t = ((vertex.pos.y - top) / (bottom - top).max(1.0)).clamp(0.0, 1.0);
@@ -256,6 +283,7 @@ pub(super) fn draw_carousel(
             title_scale: 1.0,
             badge: layout.number_badge(position),
             age: age_label(item.last_active(), ctx.now),
+            affine: false,
         };
         draw_warped_card(ui, &stage_painter, ctx, &spec, &map);
         let local = Rect::from_min_size(Pos2::ZERO, size);
@@ -330,7 +358,7 @@ pub(super) fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &
             STAGE_RADIUS + 4.0,
             Fill::Solid(shadow_color),
             &shadow_map,
-            4,
+            Grid::FLAT,
         )));
 
         let spec = CardSpec {
@@ -342,6 +370,7 @@ pub(super) fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &
             title_scale: scale,
             badge: layout.number_badge(position),
             age: age_label(item.last_active(), ctx.now),
+            affine: true,
         };
         draw_warped_card(ui, &stage_painter, ctx, &spec, &map);
 

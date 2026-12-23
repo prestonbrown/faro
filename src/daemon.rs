@@ -249,6 +249,7 @@ impl Daemon {
     pub async fn start() -> anyhow::Result<()> {
         // IPC Listener makes sure that this is the only instance running
         let ipc_listener = FaroIpc::start_server().await?;
+        crate::sched::warn_if_lowered();
         crate::setup::first_run();
         let config_handle = ConfigHandle::new();
         #[cfg(feature = "page-out-test")]

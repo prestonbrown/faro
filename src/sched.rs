@@ -26,6 +26,32 @@ struct SchedAttr {
     period: u64,
 }
 
+/// What puts a process with this nice value and scheduling policy behind ordinary programs, in
+/// words for the log; `None` when nothing does.
+fn lowered(nice: i32, policy: i32) -> Option<String> {
+    let policy = match policy {
+        libc::SCHED_BATCH => Some("batch"),
+        libc::SCHED_IDLE => Some("idle"),
+        _ => None,
+    };
+    match (nice > 0, policy) {
+        (false, None) => None,
+        (true, None) => Some(format!("nice {nice}")),
+        (false, Some(policy)) => Some(format!("{policy} scheduling")),
+        (true, Some(policy)) => Some(format!("nice {nice}, {policy} scheduling")),
+    }
+}
+
+/// Logs one line when this process runs at a lowered priority, which it inherits from whatever
+/// started it and may not be able to undo.
+pub fn warn_if_lowered() {
+    // SAFETY: both calls only read this process's scheduling settings.
+    let (nice, policy) = unsafe { (libc::getpriority(libc::PRIO_PROCESS, 0), libc::sched_getscheduler(0)) };
+    if let Some(how) = lowered(nice, policy) {
+        tracing::warn!("Running at a lowered priority ({how}): the switcher will be slow on a busy machine");
+    }
+}
+
 /// Applies `favor` to the calling thread; returns what was applied.
 pub fn favor_current_thread(favor: Favor) -> Favor {
     let mut applied = Favor {
@@ -84,6 +110,19 @@ mod tests {
         );
         assert_eq!(inside, 7);
         assert_eq!(current_nice(), main_before);
+    }
+
+    #[test]
+    fn a_lowered_priority_or_policy_is_named() {
+        assert_eq!(lowered(0, libc::SCHED_OTHER), None);
+        assert_eq!(lowered(-3, libc::SCHED_OTHER), None);
+        assert_eq!(lowered(1, libc::SCHED_OTHER).as_deref(), Some("nice 1"));
+        assert_eq!(lowered(0, libc::SCHED_BATCH).as_deref(), Some("batch scheduling"));
+        assert_eq!(lowered(0, libc::SCHED_IDLE).as_deref(), Some("idle scheduling"));
+        assert_eq!(
+            lowered(15, libc::SCHED_BATCH).as_deref(),
+            Some("nice 15, batch scheduling")
+        );
     }
 
     #[test]

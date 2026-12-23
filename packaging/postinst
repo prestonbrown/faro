@@ -3,7 +3,36 @@
 # so Alt+Tab works without logging out. Everyone else gets it at next login
 # from /etc/xdg/autostart/faro.desktop. On its first run the daemon binds
 # Alt+Tab in that user's COSMIC shortcuts.
+#
+# A package install can run at a lowered CPU and disk priority (Pop!_OS gives
+# apt and dpkg one), and a child process keeps it. So the user's own systemd
+# starts the daemon, as it does at login; programs the daemon starts outlive it
+# (ExitType=cgroup). Only a session without that manager gets a direct start.
 set -e
+
+start_from_user_manager() {
+    as_user() {
+        runuser -u "$user" -- env -i PATH="$PATH" XDG_RUNTIME_DIR="$run" \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=$run/bus" "$@"
+    }
+    # The daemon needs the session's display, icon folders and PATH from the manager.
+    as_user systemctl --user show-environment 2>/dev/null | grep -q '^WAYLAND_DISPLAY=' || return 1
+    as_user systemd-run --user --quiet --collect --slice=app.slice --description=Faro \
+        --property=ExitType=cgroup --property=PartOf=graphical-session.target \
+        --setenv=XDG_CURRENT_DESKTOP=COSMIC /usr/bin/faro daemon >/dev/null 2>&1
+}
+
+start_directly() {
+    # The session's own environment: Faro finds icons through XDG_DATA_DIRS and
+    # passes its PATH on to the programs it starts.
+    grep -z '^[^=-][^=]*=' "/proc/$session/environ" | xargs -0 sh -c '
+        user=$1 run=$2 sock=$3; shift 3
+        renice -n 0 -p $$; chrt --other -p 0 $$; ionice -c 0 -p $$
+        exec runuser -u "$user" -- env -i "$@" XDG_RUNTIME_DIR="$run" \
+            WAYLAND_DISPLAY="$sock" XDG_CURRENT_DESKTOP=COSMIC \
+            setsid -f /usr/bin/faro daemon
+    ' sh "$user" "$run" "$sock" >/dev/null 2>&1
+}
 
 if [ "$1" = "configure" ]; then
     loginctl list-users --no-legend 2>/dev/null | while read -r uid user _; do
@@ -13,15 +42,12 @@ if [ "$1" = "configure" ]; then
         sock=$(ls "$run" 2>/dev/null | grep -E '^wayland-[0-9]+$' | sort -V | head -n 1)
         [ -n "$sock" ] || continue
         pkill -u "$uid" -x faro >/dev/null 2>&1 || true
-        sleep 0.2
-        # The session's own environment: Faro finds icons through XDG_DATA_DIRS and
-        # passes its PATH on to the programs it starts.
-        grep -z '^[^=-][^=]*=' "/proc/$session/environ" | xargs -0 sh -c '
-            user=$1 run=$2 sock=$3; shift 3
-            exec runuser -u "$user" -- env -i "$@" XDG_RUNTIME_DIR="$run" \
-                WAYLAND_DISPLAY="$sock" XDG_CURRENT_DESKTOP=COSMIC \
-                setsid -f /usr/bin/faro daemon
-        ' sh "$user" "$run" "$sock" >/dev/null 2>&1 || true
+        # A new daemon exits while the old one still answers.
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            sleep 0.2
+            pgrep -u "$uid" -x faro >/dev/null || break
+        done
+        start_from_user_manager </dev/null || start_directly || true
     done
 fi
 

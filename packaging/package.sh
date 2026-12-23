@@ -13,7 +13,7 @@ trap 'rm -rf "$stage"' EXIT
 # Tarball: the binary plus the files a user needs to read.
 mkdir -p "$stage/faro"
 mkdir -p "$stage/faro/docs"
-cp target/release/faro target/release/faro-settings README.md LICENSE packaging/faro.1 packaging/faro-settings.1 "$stage/faro/"
+cp target/release/faro target/release/faro-settings README.md LICENSE THIRD-PARTY-LICENSES.md packaging/faro.1 packaging/faro-settings.1 "$stage/faro/"
 cp -r docs/MANUAL.md docs/screenshots "$stage/faro/docs/"
 tar -C "$stage" -czf dist/faro-x86_64-linux.tar.gz faro
 
@@ -32,6 +32,8 @@ for page in faro faro-settings; do
   gzip -9n < "packaging/$page.1" > "$deb/usr/share/man/man1/$page.1.gz"
 done
 install -Dm644 LICENSE "$deb/usr/share/doc/faro/copyright"
+gzip -9n < THIRD-PARTY-LICENSES.md > "$deb/usr/share/doc/faro/THIRD-PARTY-LICENSES.md.gz"
+chmod 644 "$deb/usr/share/doc/faro/THIRD-PARTY-LICENSES.md.gz"
 install -Dm644 packaging/faro-autostart.desktop "$deb/etc/xdg/autostart/faro.desktop"
 mkdir -p "$deb/DEBIAN"
 install -m755 packaging/postinst packaging/postrm "$deb/DEBIAN/"

@@ -1,5 +1,9 @@
 # Faro changelog
 
+## 0.9.2 (not released yet)
+
+- The package now includes the licenses of the libraries and fonts built into it.
+
 ## 0.9.1 (2026-12-22)
 
 - About Faro, at the end of the settings page, shows the version, license and project links.

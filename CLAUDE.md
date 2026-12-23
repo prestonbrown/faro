@@ -56,7 +56,8 @@ and the config keys. Keep it in step when behavior changes.
 ## Release
 
 Bump `version` under `[workspace.package]` in `Cargo.toml` and run
-`cargo update --workspace` so `Cargo.lock` follows. Commit that alone as `Faro <version>`,
+`cargo update --workspace` so `Cargo.lock` follows. `CHANGELOG.md` needs an entry for the
+version: the Release workflow uses it as the release notes and fails without one. Commit that alone as `Faro <version>`,
 then push an annotated `v<version>` tag. The Release workflow tests, builds both packages
 and publishes the GitHub release. Run `packaging/package.sh` locally first to inspect the
 `.deb`. Installing the `.deb` needs sudo, and a `faro` in `~/.local/bin` shadows

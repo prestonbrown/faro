@@ -1,0 +1,66 @@
+# Faro changelog
+
+## 0.9.1 (2026-12-22)
+
+- About Faro, at the end of the settings page, shows the version, license and project links.
+- The list layout follows the Max width setting.
+- With nothing to list, the grid and icons layouts say "No open windows".
+- `faro hide` reports an error when Faro is not running.
+- New user manual, man pages for `faro` and `faro-settings`, and a software center listing.
+
+## 0.9.0 (2026-12-22)
+
+- Follows the COSMIC theme's colors, interface font, corner radii and high contrast setting. A corner radius set in Faro still wins.
+- The switcher is drawn by the processor in every layout by default, which uses less memory. The graphics card can still be chosen in the settings.
+
+## 0.7.3 (2026-12-19)
+
+- An app's new icon shows the next time you open the switcher, without restarting Faro.
+- Icons saved without transparency now show instead of a letter.
+
+## 0.7.2 (2026-12-19)
+
+- Installing the package starts Faro with your session's own environment.
+- `faro bind` replaces a login entry left by an earlier install.
+
+## 0.7.1 (2026-12-19)
+
+- A change of COSMIC accent color or light and dark mode recolors the switcher at once.
+- A change of render backend applies without logging out.
+- New app icon.
+- Fixed a crash when the switcher was hidden while it was still opening.
+
+## 0.7.0 (2026-12-18)
+
+- A settings window, opened from the gear in the switcher or with `faro settings`.
+- `show_delay`: a quick Alt+Tab switches without showing the switcher.
+- The carousel draws the selected card larger.
+- An app icon.
+
+## 0.6.1 (2026-12-18)
+
+- The switcher is only as big as it needs to be, and a search shrinks it to the matches.
+- Search highlights the matching text.
+- Pinned apps with an open window have a bar under the icon.
+- Apps that run in a terminal open in one.
+- When an app cannot start, a notification says why.
+
+## 0.6.0 (2026-12-18)
+
+- Pinned apps in the grid, icons and list layouts.
+- The last five closed windows are listed in the same layouts, and choosing one starts its app again.
+- Alt+\` moves to the next window of the same app, and Alt+Shift+\` goes back.
+- Search ranks matches at the start of a word first.
+- Releasing Alt opens whatever is selected.
+- The config file is no longer filled with defaults, and keeps its comments.
+- `faro show --pinned` is now `faro show --stay-open`. The old name still works.
+- Fixed quoted program paths in `.desktop` files, the selection moving when a window closes, and cards drawn off the screen.
+
+## 0.5.1 (2026-12-18)
+
+- The `.deb` starts Faro at login and binds Alt+Tab the first time it runs.
+- `faro bind` and `faro unbind`.
+
+## 0.5.0 (2026-12-18)
+
+- First release.

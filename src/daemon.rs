@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     mem,
     time::{Duration, Instant},
 };
@@ -23,7 +23,7 @@ use crate::{
     image_resizer::ImageResizer,
     ipc::{Direction, FaroIpc, IpcCommand, Modifier},
     launch::SETTINGS_APP_ID,
-    preview_queue::PreviewQueue,
+    preview_queue::{PreviewQueue, PutOff},
     renderer::{Renderer, SoftwareRenderer, WgpuRenderer},
     repaint::{Painted, Repaint},
     sched::Favored,
@@ -83,8 +83,10 @@ pub struct Daemon {
 
     /// Windows that get a fresh preview while the switcher is open.
     preview_queue: PreviewQueue,
+    /// The switcher has just been hidden: go on with previews once the switch itself is on its way.
+    previews_after_hide: bool,
     /// Previews to go on with once nothing moves.
-    put_off: VecDeque<Picture>,
+    put_off: PutOff<Picture>,
 
     /// Keeps the loop, which draws, ahead of other programs while the switcher is open.
     favored: Option<Favored>,
@@ -333,7 +335,8 @@ impl Daemon {
             config_handle,
             settings_request: SettingsRequest::default(),
             preview_queue: PreviewQueue::default(),
-            put_off: VecDeque::new(),
+            previews_after_hide: false,
+            put_off: PutOff::default(),
             reveal_deadline: None,
             favored: None,
             first_frame_since: None,
@@ -351,6 +354,12 @@ impl Daemon {
     async fn run_loop(&mut self) -> anyhow::Result<()> {
         loop {
             self.wayland_client_q.flush()?;
+
+            // The request to switch windows has been sent, so work on previews no longer delays it.
+            if mem::take(&mut self.previews_after_hide) && !self.visible {
+                self.refresh_next_preview()?;
+                self.wayland_client_q.flush()?;
+            }
 
             // The switcher's textures live in its renderer, so a new backend needs a
             // fresh daemon. Waiting until it is hidden, with no request queued,
@@ -569,10 +578,10 @@ impl Daemon {
     /// Works on a preview's next stage, or puts it off while cards move: converting a capture takes the time
     /// of a frame, and a picture changing under way shows as flicker.
     fn take_picture(&mut self, picture: Picture) -> anyhow::Result<()> {
-        if self.visible && (self.gui.is_held() || self.gui.is_animating()) {
-            self.put_off.push_back(picture);
+        let moving = self.visible && (self.gui.is_held() || self.gui.is_animating());
+        let Some(picture) = self.put_off.offer(picture, moving) else {
             return Ok(());
-        }
+        };
         match picture {
             Picture::Captured(id, buffer, format) => self.handle_capture(id, &buffer, format),
             Picture::Resized(id, preview_image) => self.handle_preview(id, preview_image),
@@ -676,13 +685,13 @@ impl Daemon {
         self.refresh_next_preview()
     }
 
-    /// Once the open switcher is at rest: goes on with a preview that was put off, or else captures the next
-    /// window whose preview is due.
+    /// While the switcher is hidden or at rest: goes on with a preview that was put off, or else captures the
+    /// next window whose preview is due.
     fn refresh_next_preview(&mut self) -> anyhow::Result<()> {
-        if !self.at_rest() {
+        if self.visible && !self.at_rest() {
             return Ok(());
         }
-        if let Some(picture) = self.put_off.pop_front() {
+        if let Some(picture) = self.put_off.take() {
             return self.take_picture(picture);
         }
         if let Some(id) = self.preview_queue.next(Instant::now()) {
@@ -877,13 +886,8 @@ impl Daemon {
             tracing::trace!("surfaces requested");
         } else {
             self.favored = None;
-            self.preview_queue.clear();
-            for picture in mem::take(&mut self.put_off) {
-                // An unconverted capture is dropped; the next round of captures replaces it.
-                if let Picture::Resized(..) = picture {
-                    self.take_picture(picture)?;
-                }
-            }
+            self.preview_queue.closed(self.get_active_window_id());
+            self.previews_after_hide = true;
             self.configured = false;
             self.renderer.destroy_surface(&mut self.wayland_client)?;
             self.wayland_client.destroy_surfaces();

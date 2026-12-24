@@ -1,7 +1,8 @@
-//! The order in which an open switcher takes fresh window previews.
+//! Which windows get a fresh preview, and in which order.
 //!
 //! A capture costs the compositor time on the graphics card and the daemon loop a few milliseconds, so
-//! they run one after another, and the daemon asks for the next only while nothing on screen moves.
+//! they run one after another, and the daemon asks for the next only while nothing on screen moves. The
+//! window that was in use gets one when the switcher closes, so quick switching keeps previews fresh too.
 
 use std::{
     collections::VecDeque,
@@ -25,8 +26,9 @@ impl PreviewQueue {
         self.current = None;
     }
 
-    pub fn clear(&mut self) {
-        self.fill([]);
+    /// The switcher closed: only the window that was in use is due, whatever was waiting.
+    pub fn closed(&mut self, in_use: Option<u32>) {
+        self.fill(in_use);
     }
 
     /// The window to capture now; `None` while an earlier one is still being worked on.
@@ -48,6 +50,32 @@ impl PreviewQueue {
         self.current
             .filter(|_| !self.waiting.is_empty())
             .map(|(_, since)| since + PATIENCE)
+    }
+}
+
+/// Holds back work on previews while cards move.
+#[derive(Debug)]
+pub struct PutOff<T>(VecDeque<T>);
+
+impl<T> Default for PutOff<T> {
+    fn default() -> Self {
+        Self(VecDeque::new())
+    }
+}
+
+impl<T> PutOff<T> {
+    /// Gives `work` back to do now, or keeps it for later while something is `moving`.
+    pub fn offer(&mut self, work: T, moving: bool) -> Option<T> {
+        if moving {
+            self.0.push_back(work);
+            return None;
+        }
+        Some(work)
+    }
+
+    /// The oldest work that was kept.
+    pub fn take(&mut self) -> Option<T> {
+        self.0.pop_front()
     }
 }
 
@@ -87,12 +115,38 @@ mod tests {
     }
 
     #[test]
-    fn clearing_forgets_the_waiting_and_the_current_window() {
+    fn a_quick_tap_leaves_one_capture_due_for_the_window_that_was_in_use() {
+        let now = Instant::now();
+        let mut queue = PreviewQueue::default();
+        // Opened and closed before any capture ran.
+        queue.fill([3, 1, 2]);
+        queue.closed(Some(1));
+        assert_eq!(queue.next(now), Some(1));
+        queue.finished(1);
+        assert_eq!(queue.next(now), None);
+    }
+
+    #[test]
+    fn closing_does_not_wait_for_a_capture_from_while_it_was_open() {
         let now = Instant::now();
         let mut queue = PreviewQueue::default();
         queue.fill([3, 1]);
         queue.next(now);
-        queue.clear();
+        queue.closed(Some(1));
+        assert_eq!(queue.next(now), Some(1));
+        queue.closed(None);
         assert_eq!((queue.next(now), queue.deadline()), (None, None));
+    }
+
+    #[test]
+    fn work_is_put_off_only_while_something_moves_and_comes_back_in_order() {
+        let mut put_off = PutOff::default();
+        assert_eq!(put_off.offer("a", true), None);
+        assert_eq!(put_off.offer("b", true), None);
+        assert_eq!(put_off.offer("c", false), Some("c"));
+        assert_eq!(
+            (put_off.take(), put_off.take(), put_off.take()),
+            (Some("a"), Some("b"), None)
+        );
     }
 }

@@ -192,19 +192,21 @@ impl WaylandClient {
         handle_buffer(canvas)
     }
 
-    /// Puts `buffer` on screen. It is not free again until the compositor releases it.
-    pub fn update_surface_buffer(&mut self, buffer: &Buffer) {
+    /// Puts `buffer` on screen; `false` when that was not possible. It is not free again until the compositor
+    /// releases it.
+    pub fn update_surface_buffer(&mut self, buffer: &Buffer) -> bool {
         let Some(Surfaces { wl_surface, .. }) = &mut self.surfaces else {
             tracing::warn!("No active surface");
-            return;
+            return false;
         };
 
         if let Err(err) = buffer.attach_to(wl_surface) {
             tracing::warn!("Drew into a buffer still in use: {err}");
-            return;
+            return false;
         }
         wl_surface.damage_buffer(0, 0, buffer.stride() / 4, buffer.height());
         wl_surface.commit();
+        true
     }
 
     pub fn has_surfaces(&self) -> bool {

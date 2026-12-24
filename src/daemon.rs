@@ -25,6 +25,7 @@ use crate::{
     launch::SETTINGS_APP_ID,
     preview_queue::PreviewQueue,
     renderer::{Renderer, SoftwareRenderer, WgpuRenderer},
+    repaint::{Painted, Repaint},
     sched::Favored,
     timer::Timer,
     wayland_client::{WaylandClient, capture_to_rgb},
@@ -54,10 +55,7 @@ pub struct Daemon {
     preview_resizer: ImageResizer<u32>,
 
     gui: Gui,
-    /// The compositor has been asked to say when the next frame is due.
-    pending_repaint: bool,
-    /// Something other than a running animation asked for the next frame.
-    repaint_wanted: bool,
+    repaint: Repaint,
 
     /// Previews that arrived while the switcher was open and would change an
     /// item's width; applied on hide so the open layout doesn't reflow.
@@ -187,6 +185,8 @@ enum Wake {
     Reveal,
     /// A preview capture has taken too long to wait for.
     NextPreview,
+    /// It is time to try a failed frame again.
+    PaintRetry,
     /// The wait for the settings focus token ran out.
     SettingsTokenTimeout,
     /// The Wayland connection has events to read.
@@ -322,8 +322,7 @@ impl Daemon {
             renderer_rx,
             preview_resizer,
             gui: Gui::new(config_handle.get_config()),
-            pending_repaint: false,
-            repaint_wanted: false,
+            repaint: Repaint::default(),
             pending_previews: HashMap::new(),
             ipc_listener,
             visible: false,
@@ -395,10 +394,12 @@ impl Daemon {
 
         let token_deadline = self.settings_request.deadline;
         let reveal_deadline = self.reveal_deadline;
+        let retry_deadline = self.repaint.retry_at();
         let preview_deadline = self.preview_queue.deadline().filter(|_| self.at_rest());
         Ok(tokio::select! {
             _ = deadline_elapsed(reveal_deadline) => Wake::Reveal,
             _ = deadline_elapsed(preview_deadline) => Wake::NextPreview,
+            _ = deadline_elapsed(retry_deadline) => Wake::PaintRetry,
             _ = deadline_elapsed(token_deadline) => Wake::SettingsTokenTimeout,
             _ = async_fd.readable() => Wake::WaylandReadable,
             result = self.wayland_client_rx.recv() => Wake::WaylandClient(result),
@@ -430,10 +431,7 @@ impl Daemon {
                 trace!("received wayland client event {:?}", event);
                 self.handle_wayland_event(event).await
             }
-            Wake::RendererFrame => {
-                self.pending_repaint = false;
-                self.paint()
-            }
+            Wake::RendererFrame | Wake::PaintRetry => self.paint(),
             Wake::Preview(id, preview_image) => self.take_picture(Picture::Resized(id, preview_image)),
             Wake::Ipc(result) => {
                 let command = result.context("ipc server has crashed")?;
@@ -518,8 +516,7 @@ impl Daemon {
                 }
             }
             WaylandClientEvent::PaintRequest => {
-                self.pending_repaint = false;
-                if self.repaint_wanted || self.gui.is_animating() {
+                if self.repaint.answered(self.gui.is_animating()) {
                     self.paint()?;
                 } else {
                     self.refresh_next_preview()?;
@@ -671,7 +668,7 @@ impl Daemon {
 
     /// Whether the switcher is open with nothing moving and nothing waiting to be painted.
     fn at_rest(&self) -> bool {
-        self.visible && !self.pending_repaint && !self.gui.is_held() && !self.gui.is_animating()
+        self.visible && self.repaint.is_idle() && !self.gui.is_held() && !self.gui.is_animating()
     }
 
     fn preview_done(&mut self, id: u32) -> anyhow::Result<()> {
@@ -759,16 +756,15 @@ impl Daemon {
     }
 
     fn request_repaint(&mut self) -> anyhow::Result<()> {
-        self.repaint_wanted = true;
-        if self.pending_repaint {
-            return Ok(());
+        if self.repaint.want() {
+            self.ask_for_frame();
         }
-        self.pending_repaint = true;
+        Ok(())
+    }
 
+    fn ask_for_frame(&mut self) {
         trace!("repaint requested");
         self.wayland_client.request_paint(&self.wayland_client_q.handle());
-
-        Ok(())
     }
 
     fn fit_if_visible(&mut self) -> anyhow::Result<()> {
@@ -867,6 +863,7 @@ impl Daemon {
             self.top = None;
 
             self.configured = false;
+            self.repaint = Repaint::default();
             self.wayland_client.create_surfaces(
                 &self.wayland_client_q.handle(),
                 self.width,
@@ -890,6 +887,7 @@ impl Daemon {
             self.configured = false;
             self.renderer.destroy_surface(&mut self.wayland_client)?;
             self.wayland_client.destroy_surfaces();
+            self.repaint = Repaint::default();
             self.first_frame_since = None;
             self.visible_since = None;
 
@@ -903,15 +901,23 @@ impl Daemon {
     }
 
     fn paint(&mut self) -> anyhow::Result<()> {
-        self.repaint_wanted = false;
         // While something moves, one commit carries both the picture and the request for the next frame.
-        if self.visible && self.gui.is_animating() && !self.pending_repaint {
-            self.pending_repaint = true;
+        if self.repaint.starts(self.visible && self.gui.is_animating()) {
             self.wayland_client
                 .request_paint_with_next_commit(&self.wayland_client_q.handle());
         }
 
-        self.renderer.render(&mut self.wayland_client, &mut self.gui)?;
+        let painted = self.renderer.render(&mut self.wayland_client, &mut self.gui)?;
+        if !self.visible {
+            return Ok(());
+        }
+        let moving = self.gui.is_animating();
+        if self.repaint.ended(painted, moving, Instant::now()) {
+            self.ask_for_frame();
+        }
+        if painted != Painted::Committed {
+            return Ok(());
+        }
         tracing::trace!("painted, selection at {:.4}", self.gui.selection_position());
         if let Some(since) = self.first_frame_since.take() {
             tracing::info!("first frame {:.1} ms", since.elapsed().as_secs_f64() * 1000.0);
@@ -926,10 +932,6 @@ impl Daemon {
             );
         }
 
-        // Something started to move in this very frame.
-        if self.visible && self.gui.is_animating() {
-            self.request_repaint()?;
-        }
         self.refresh_next_preview()?;
 
         // Update cursor icon

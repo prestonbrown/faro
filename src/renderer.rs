@@ -15,6 +15,7 @@ use wgpu::{
 use crate::{
     gui::Gui,
     raster_pool::RasterPool,
+    repaint::Painted,
     sched,
     wayland_client::{RawHandles, WaylandClient},
 };
@@ -37,7 +38,7 @@ pub trait Renderer {
         request_paint: UnboundedSender<()>,
     ) -> anyhow::Result<()>;
     fn destroy_surface(&mut self, wayland_client: &mut WaylandClient) -> anyhow::Result<()>;
-    fn render(&mut self, wayland_client: &mut WaylandClient, gui: &mut Gui) -> anyhow::Result<()>;
+    fn render(&mut self, wayland_client: &mut WaylandClient, gui: &mut Gui) -> anyhow::Result<Painted>;
 }
 
 struct WgpuState {
@@ -289,7 +290,7 @@ impl Renderer for WgpuRenderer {
         Ok(())
     }
 
-    fn render(&mut self, _: &mut WaylandClient, gui: &mut Gui) -> anyhow::Result<()> {
+    fn render(&mut self, _: &mut WaylandClient, gui: &mut Gui) -> anyhow::Result<Painted> {
         let _span = tracing::trace_span!("Paint").entered();
 
         let SurfaceSlot::Ready(WgpuSurface {
@@ -298,12 +299,19 @@ impl Renderer for WgpuRenderer {
         }) = &mut *self.maybe_surface.lock().unwrap()
         else {
             tracing::warn!("Render called but no surface!");
-            return Ok(());
+            return Ok(Painted::NotReady);
         };
 
         tracing::trace!("acquiring frame");
-        let CurrentSurfaceTexture::Success(surface_texture) = surface.get_current_texture() else {
-            return Ok(());
+        let surface_texture = match surface.get_current_texture() {
+            CurrentSurfaceTexture::Success(texture) | CurrentSurfaceTexture::Suboptimal(texture) => texture,
+            failure => {
+                tracing::debug!("no frame to draw into: {failure:?}");
+                if matches!(failure, CurrentSurfaceTexture::Outdated) {
+                    surface.configure(&self.state.device, surface_config);
+                }
+                return Ok(Painted::Failed);
+            }
         };
         tracing::trace!("frame acquired");
 
@@ -397,7 +405,7 @@ impl Renderer for WgpuRenderer {
         surface_texture.present();
 
         tracing::trace!("presented");
-        Ok(())
+        Ok(Painted::Committed)
     }
 }
 
@@ -465,12 +473,12 @@ impl Renderer for SoftwareRenderer {
         Ok(())
     }
 
-    fn render(&mut self, wayland_client: &mut WaylandClient, gui: &mut Gui) -> anyhow::Result<()> {
+    fn render(&mut self, wayland_client: &mut WaylandClient, gui: &mut Gui) -> anyhow::Result<Painted> {
         tracing::trace!("render requested!!");
         // A paint queued just before the switcher hid arrives after its buffer is gone.
         let Some(first) = self.buffers.first() else {
             tracing::debug!("Render called but no buffer");
-            return Ok(());
+            return Ok(Painted::NotReady);
         };
 
         let (width, height) = (first.stride() / 4, first.height());
@@ -498,9 +506,9 @@ impl Renderer for SoftwareRenderer {
             );
         });
 
-        wayland_client.update_surface_buffer(buffer);
+        let committed = wayland_client.update_surface_buffer(buffer);
         tracing::trace!("render complete!!");
-        Ok(())
+        Ok(if committed { Painted::Committed } else { Painted::Failed })
     }
 }
 

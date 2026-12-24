@@ -53,7 +53,7 @@ fn preview(seed: u32) -> Vec<u8> {
                 base + y / 8
             };
             // Neighbors differ as much as a dark and a light window do.
-            let v = if seed % 2 == 0 { v / 4 } else { 255 - v / 4 };
+            let v = if seed.is_multiple_of(2) { v / 4 } else { 255 - v / 4 };
             px.extend([v as u8, (v + seed as usize) as u8, (v / 2 + x / 16) as u8]);
         }
     }

@@ -4,27 +4,9 @@
 //! compile job misses the frame, so drawing threads ask the kernel for a better place in line. Every
 //! request is best effort: without the permission for it (see `RLIMIT_NICE`) it is skipped.
 
-/// What a drawing thread asks for.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Favor {
-    /// Nice value to set on the thread, or `None` to keep it.
-    pub nice: Option<i32>,
-    /// Time slice in nanoseconds for the default scheduling class, or `None` to keep it.
-    pub slice_ns: Option<u64>,
-}
-
-#[repr(C)]
-#[derive(Default)]
-struct SchedAttr {
-    size: u32,
-    policy: u32,
-    flags: u64,
-    nice: i32,
-    priority: u32,
-    runtime: u64,
-    deadline: u64,
-    period: u64,
-}
+/// Nice value drawing threads ask for: a frame is a few milliseconds of work, and on a machine busy with
+/// compile jobs a thread waiting its turn is what misses the frame.
+const DRAWING_NICE: i32 = -10;
 
 /// What puts a process with this nice value and scheduling policy behind ordinary programs, in
 /// words for the log; `None` when nothing does.
@@ -52,64 +34,84 @@ pub fn warn_if_lowered() {
     }
 }
 
-/// Applies `favor` to the calling thread; returns what was applied.
-pub fn favor_current_thread(favor: Favor) -> Favor {
-    let mut applied = Favor {
-        nice: None,
-        slice_ns: None,
-    };
-    let tid = unsafe { libc::syscall(libc::SYS_gettid) };
-    if let Some(nice) = favor.nice
-        && unsafe { libc::setpriority(libc::PRIO_PROCESS, tid as libc::id_t, nice) } == 0
-    {
-        applied.nice = Some(nice);
+/// Sets one thread's nice value; `false` when that is not allowed. Thread 0 is the calling one.
+fn set_nice(thread: libc::id_t, nice: i32) -> bool {
+    // SAFETY: a plain system call; Linux applies it to the one thread.
+    unsafe { libc::setpriority(libc::PRIO_PROCESS, thread, nice) == 0 }
+}
+
+fn current_nice() -> i32 {
+    // SAFETY: only reads the calling thread's nice value.
+    unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) }
+}
+
+/// Moves the calling thread ahead of ordinary programs for as long as it lives.
+pub fn favor_drawing_thread() -> bool {
+    current_nice() <= DRAWING_NICE || set_nice(0, DRAWING_NICE)
+}
+
+/// A thread moved ahead of ordinary programs until this is dropped.
+#[derive(Debug)]
+pub struct Favored {
+    thread: libc::id_t,
+    before: i32,
+}
+
+impl Favored {
+    /// Moves the calling thread ahead; `None` when that is not allowed.
+    pub fn current_thread() -> Option<Self> {
+        let before = current_nice();
+        // SAFETY: only reads the calling thread's ID.
+        let thread = unsafe { libc::gettid() } as libc::id_t;
+        favor_drawing_thread().then_some(Self { thread, before })
     }
-    if let Some(slice) = favor.slice_ns {
-        let current = unsafe { libc::getpriority(libc::PRIO_PROCESS, tid as libc::id_t) };
-        let attr = SchedAttr {
-            size: size_of::<SchedAttr>() as u32,
-            policy: libc::SCHED_OTHER as u32,
-            nice: current,
-            runtime: slice,
-            ..SchedAttr::default()
-        };
-        if unsafe { libc::syscall(libc::SYS_sched_setattr, tid, &attr as *const SchedAttr, 0u32) } == 0 {
-            applied.slice_ns = Some(slice);
-        }
+}
+
+impl Drop for Favored {
+    fn drop(&mut self) {
+        set_nice(self.thread, self.before);
     }
-    applied
+}
+
+/// Puts the calling thread back among ordinary programs if it was started ahead of them. New threads and
+/// programs inherit the place of whatever starts them. Safe to call between fork and exec.
+pub fn drop_favor() {
+    if current_nice() < 0 {
+        set_nice(0, 0);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn current_nice() -> i32 {
-        let tid = unsafe { libc::syscall(libc::SYS_gettid) };
-        unsafe { libc::getpriority(libc::PRIO_PROCESS, tid as libc::id_t) }
-    }
-
     #[test]
-    fn nice_applies_to_the_calling_thread_only() {
-        let main_before = current_nice();
-        let (applied, inside) = std::thread::spawn(|| {
-            let applied = favor_current_thread(Favor {
-                nice: Some(7),
-                slice_ns: None,
-            });
-            (applied, current_nice())
+    fn a_favored_thread_goes_back_to_where_it_was() {
+        std::thread::spawn(|| {
+            assert!(set_nice(0, 4));
+            // Without the permission nothing changes; either way the thread ends up where it began.
+            let favored = Favored::current_thread();
+            assert_eq!(current_nice(), if favored.is_some() { DRAWING_NICE } else { 4 });
+            drop(favored);
+            assert_eq!(current_nice(), 4);
         })
         .join()
         .unwrap();
-        assert_eq!(
-            applied,
-            Favor {
-                nice: Some(7),
-                slice_ns: None
+    }
+
+    #[test]
+    fn dropping_favor_leaves_an_ordinary_or_lowered_thread_alone() {
+        std::thread::spawn(|| {
+            set_nice(0, 3);
+            drop_favor();
+            assert_eq!(current_nice(), 3);
+            if set_nice(0, -2) {
+                drop_favor();
+                assert_eq!(current_nice(), 0);
             }
-        );
-        assert_eq!(inside, 7);
-        assert_eq!(current_nice(), main_before);
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
@@ -123,26 +125,5 @@ mod tests {
             lowered(15, libc::SCHED_BATCH).as_deref(),
             Some("nice 15, batch scheduling")
         );
-    }
-
-    #[test]
-    fn empty_request_changes_nothing() {
-        std::thread::spawn(|| {
-            let before = current_nice();
-            let applied = favor_current_thread(Favor {
-                nice: None,
-                slice_ns: None,
-            });
-            assert_eq!(
-                applied,
-                Favor {
-                    nice: None,
-                    slice_ns: None
-                }
-            );
-            assert_eq!(current_nice(), before);
-        })
-        .join()
-        .unwrap();
     }
 }

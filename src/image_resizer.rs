@@ -26,6 +26,8 @@ pub async fn run_blocking<R: Send + 'static>(
 ) -> Option<R> {
     let permit = slots.acquire_owned().await.ok()?;
     tokio::task::spawn_blocking(move || {
+        // The daemon loop is ahead of other programs while it draws, and new threads inherit that.
+        crate::sched::drop_favor();
         let result = job();
         drop(permit);
         result

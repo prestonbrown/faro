@@ -403,15 +403,7 @@ impl Renderer for WgpuRenderer {
 
 /// Threads that help the daemon loop draw a frame. Bands of rows are handed out as threads get to them, so
 /// one that is late costs nothing; the pool exists only while the switcher is shown.
-const MAX_HELPERS: usize = 4;
-
-/// Raster threads ask for a better place in line than ordinary work: a frame is a few milliseconds of
-/// work, and on a machine busy with compile jobs a thread waiting its turn is what misses the frame.
-/// The kernel grants this only when the user's `RLIMIT_NICE` allows it; otherwise the threads run as usual.
-const RASTER_FAVOR: sched::Favor = sched::Favor {
-    nice: Some(-10),
-    slice_ns: Some(100_000),
-};
+const MAX_HELPERS: usize = 7;
 
 pub struct SoftwareRenderer {
     buffer: Option<Buffer>,
@@ -423,8 +415,8 @@ pub struct SoftwareRenderer {
 fn raster_pool() -> RasterPool {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     RasterPool::new((cores - 1).min(MAX_HELPERS), |index| {
-        let applied = sched::favor_current_thread(RASTER_FAVOR);
-        tracing::debug!("raster thread {index} scheduling: {applied:?}");
+        let favored = sched::favor_drawing_thread();
+        tracing::debug!("raster thread {index} favored: {favored}");
     })
 }
 

@@ -104,13 +104,16 @@ pub fn spawn_detached(command: &mut Command) -> std::io::Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0);
-    // SAFETY: only fork and _exit run between fork and exec, both
+    // SAFETY: only plain system calls run between fork and exec, all
     // async-signal-safe.
     unsafe {
         command.pre_exec(|| match libc::fork() {
             -1 => Err(std::io::Error::last_os_error()),
-            // The grandchild goes on to exec the program.
-            0 => Ok(()),
+            // The grandchild goes on to exec the program, at an ordinary priority.
+            0 => {
+                crate::sched::drop_favor();
+                Ok(())
+            }
             _ => libc::_exit(0),
         });
     }

@@ -9,6 +9,9 @@ const ANIMATION_RATE: f32 = 14.0;
 /// Opening fade-in duration, seconds.
 const OPEN_DURATION: f32 = 0.16;
 
+/// Where the fade of a revealed switcher starts: one 60 Hz frame in, so that the first frame shows it.
+const REVEAL_PROGRESS: f32 = 1.0 / 60.0 / OPEN_DURATION;
+
 /// Carousel selection spring: natural frequency (rad/s) and damping ratio.
 /// A one-card move overshoots about 5% and comes to rest in about 0.5 s.
 const SPRING_FREQUENCY: f32 = 15.0;
@@ -54,12 +57,12 @@ impl GuiState {
         self.needs_repaint = true;
     }
 
-    /// Ends a `hold`: the opening fade starts from transparent now.
-    pub fn reveal(&mut self) {
+    /// Ends a `hold`: the opening fade runs from `now`, whenever its first frame is drawn.
+    pub fn reveal(&mut self, now: Instant) {
         if self.held {
             self.held = false;
-            self.open_progress = 0.0;
-            self.last_tick = None;
+            self.open_progress = REVEAL_PROGRESS;
+            self.last_tick = Some(now);
             self.needs_repaint = true;
         }
     }
@@ -177,24 +180,25 @@ mod tests {
     }
 
     #[test]
-    fn revealing_fades_in_from_transparent_and_completes() {
+    fn revealing_fades_in_from_the_moment_of_the_reveal() {
         let mut state = state_with(&[("a", "x"), ("b", "y")]);
         state.reset_selected_item();
         state.hold();
         let start = Instant::now();
         run_ticks(&mut state, start, 0, 1000);
-        state.reveal();
-        assert_eq!(state.open_progress, 0.0);
-        assert!(state.is_animating());
         // The long idle before the reveal does not count toward the fade.
         let reveal = start + Duration::from_millis(1000);
+        state.reveal(reveal);
         state.tick(reveal);
-        state.tick(reveal + Duration::from_millis(16));
         assert!(
-            state.open_progress > 0.0 && state.open_progress < 1.0,
-            "{}",
+            state.open_progress > 0.0 && state.open_progress < 0.2,
+            "the first frame shows faintly: {}",
             state.open_progress
         );
+        assert!(state.is_animating());
+        // A first frame that is 80 ms late shows the fade half done.
+        state.tick(reveal + Duration::from_millis(80));
+        assert!((0.5..0.7).contains(&state.open_progress), "{}", state.open_progress);
         let animating = run_ticks(&mut state, reveal, 32, 1500);
         assert_eq!(state.open_progress, 1.0);
         assert!(!animating);

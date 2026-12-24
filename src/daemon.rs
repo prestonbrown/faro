@@ -21,7 +21,9 @@ use crate::{
     image_resizer::ImageResizer,
     ipc::{Direction, FaroIpc, IpcCommand, Modifier},
     launch::SETTINGS_APP_ID,
+    preview_queue::PreviewQueue,
     renderer::{Renderer, SoftwareRenderer, WgpuRenderer},
+    sched::Favored,
     timer::Timer,
     wayland_client::{WaylandClient, capture_to_rgb},
     wayland_client_event::WaylandClientEvent,
@@ -75,6 +77,12 @@ pub struct Daemon {
 
     /// The gear was clicked and the daemon is waiting for a focus token.
     settings_request: SettingsRequest,
+
+    /// Windows that get a fresh preview while the switcher is open.
+    preview_queue: PreviewQueue,
+
+    /// Keeps the loop, which draws, ahead of other programs while the switcher is open.
+    favored: Option<Favored>,
 
     /// When the current show request arrived, until its first frame is painted.
     first_frame_since: Option<Instant>,
@@ -162,6 +170,8 @@ fn preview_action(visible: bool, current: Option<[usize; 2]>, incoming: [usize; 
 enum Wake {
     /// A held switcher's show delay ran out.
     Reveal,
+    /// A preview capture has taken too long to wait for.
+    NextPreview,
     /// The wait for the settings focus token ran out.
     SettingsTokenTimeout,
     /// The Wayland connection has events to read.
@@ -307,7 +317,9 @@ impl Daemon {
             required_modifiers: Self::DEFAULT_REQ_MODIFIER.to_vec(),
             config_handle,
             settings_request: SettingsRequest::default(),
+            preview_queue: PreviewQueue::default(),
             reveal_deadline: None,
+            favored: None,
             first_frame_since: None,
             visible_since: None,
         };
@@ -366,8 +378,10 @@ impl Daemon {
 
         let token_deadline = self.settings_request.deadline;
         let reveal_deadline = self.reveal_deadline;
+        let preview_deadline = self.preview_queue.deadline().filter(|_| self.at_rest());
         Ok(tokio::select! {
             _ = deadline_elapsed(reveal_deadline) => Wake::Reveal,
+            _ = deadline_elapsed(preview_deadline) => Wake::NextPreview,
             _ = deadline_elapsed(token_deadline) => Wake::SettingsTokenTimeout,
             _ = async_fd.readable() => Wake::WaylandReadable,
             result = self.wayland_client_rx.recv() => Wake::WaylandClient(result),
@@ -383,6 +397,10 @@ impl Daemon {
     async fn handle(&mut self, wake: Wake) -> anyhow::Result<()> {
         match wake {
             Wake::Reveal => self.reveal(),
+            Wake::NextPreview => {
+                self.refresh_next_preview();
+                Ok(())
+            }
             Wake::SettingsTokenTimeout => {
                 if self.settings_request.expired(Instant::now()) {
                     self.open_settings(None)?;
@@ -398,7 +416,10 @@ impl Daemon {
                 trace!("received wayland client event {:?}", event);
                 self.handle_wayland_event(event).await
             }
-            Wake::RendererFrame => self.paint(),
+            Wake::RendererFrame => {
+                self.pending_repaint = false;
+                self.paint()
+            }
             Wake::Preview(id, preview_image) => self.handle_preview(id, preview_image),
             Wake::Ipc(result) => {
                 let command = result.context("ipc server has crashed")?;
@@ -482,7 +503,10 @@ impl Daemon {
                     self.request_repaint()?
                 }
             }
-            WaylandClientEvent::PaintRequest => self.paint()?,
+            WaylandClientEvent::PaintRequest => {
+                self.pending_repaint = false;
+                self.paint()?;
+            }
             WaylandClientEvent::ModifierChange => {
                 let wl_modifiers = self.wayland_client.get_modifiers();
 
@@ -535,8 +559,10 @@ impl Daemon {
                     );
                 } else {
                     tracing::warn!("Skipping capture {id}: unsupported pixel format {format:?}");
+                    self.preview_done(id);
                 }
             }
+            WaylandClientEvent::CaptureFailed(id) => self.preview_done(id),
         }
         Ok(())
     }
@@ -557,6 +583,7 @@ impl Daemon {
                     .insert(id, (preview_image.buffer().to_vec(), preview_image.width()));
             }
         }
+        self.preview_done(id);
         Ok(())
     }
 
@@ -612,6 +639,26 @@ impl Daemon {
         }
     }
 
+    /// Whether the switcher is open with nothing moving and nothing waiting to be painted.
+    fn at_rest(&self) -> bool {
+        self.visible && !self.pending_repaint && !self.gui.is_held() && !self.gui.is_animating()
+    }
+
+    fn preview_done(&mut self, id: u32) {
+        self.preview_queue.finished(id);
+        self.refresh_next_preview();
+    }
+
+    /// Captures the next window whose preview is due, once the open switcher is at rest.
+    fn refresh_next_preview(&mut self) {
+        if self.at_rest()
+            && let Some(id) = self.preview_queue.next(Instant::now())
+        {
+            self.wayland_client
+                .capture_toplevel(id, &self.wayland_client_q.handle());
+        }
+    }
+
     fn handle_gui_event(&mut self, event: GuiEvent) -> anyhow::Result<()> {
         match event {
             GuiEvent::Activate(activation) => {
@@ -661,7 +708,8 @@ impl Daemon {
             self.height,
             self.blur_radius(),
         )?;
-        self.request_repaint()
+        // Painted right away: a busy compositor can be late with its next frame callback.
+        if self.configured { self.paint() } else { Ok(()) }
     }
 
     /// The blur region's corner radius, or `None` while blur is off or the
@@ -762,6 +810,7 @@ impl Daemon {
                 return Ok(());
             }
             tracing::trace!("showing the switcher");
+            self.favored = Favored::current_thread();
             self.first_frame_since = Some(Instant::now());
             self.gui.reset_selected_item();
             self.gui.refresh_icons();
@@ -789,12 +838,12 @@ impl Daemon {
                 self.blur_radius(),
             )?;
 
-            let qh = self.wayland_client_q.handle();
-            for id in self.wayland_client.toplevel_ids() {
-                self.wayland_client.capture_toplevel(id, &qh);
-            }
-            tracing::trace!("surfaces requested, captures started");
+            // The stored previews show first; fresh ones follow once the switcher is at rest.
+            self.preview_queue.fill(self.gui.windows_by_distance());
+            tracing::trace!("surfaces requested");
         } else {
+            self.favored = None;
+            self.preview_queue.clear();
             self.configured = false;
             self.renderer.destroy_surface(&mut self.wayland_client)?;
             self.wayland_client.destroy_surfaces();
@@ -811,8 +860,6 @@ impl Daemon {
     }
 
     fn paint(&mut self) -> anyhow::Result<()> {
-        self.pending_repaint = false;
-
         self.renderer.render(&mut self.wayland_client, &mut self.gui)?;
         tracing::trace!("painted");
         if let Some(since) = self.first_frame_since.take() {
@@ -832,6 +879,7 @@ impl Daemon {
         if self.visible && self.gui.is_animating() {
             self.request_repaint()?;
         }
+        self.refresh_next_preview();
 
         // Update cursor icon
         use smithay_client_toolkit::seat::pointer::CursorIcon;

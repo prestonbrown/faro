@@ -97,6 +97,21 @@ impl GuiState {
             .collect()
     }
 
+    /// The windows' ids, the ones closest to the selection first.
+    pub fn windows_by_distance(&self) -> Vec<u32> {
+        let mut windows: Vec<(usize, u32)> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, entry)| match entry {
+                Entry::Window(index) => Some((i.abs_diff(self.selected_item), self.items[*index].id)),
+                _ => None,
+            })
+            .collect();
+        windows.sort_by_key(|(distance, _)| *distance);
+        windows.into_iter().map(|(_, id)| id).collect()
+    }
+
     pub fn add_item(&mut self, id: u32) {
         self.keeping_selection(|state| state.items.push(Item::new(id)));
     }
@@ -258,6 +273,15 @@ mod tests {
         let mut state = state_with(&[("a", "x"), ("b", "y"), ("c", "z")]);
         state.reset_selected_item();
         assert_eq!(state.get_selected_item_id(), Some(1));
+    }
+
+    #[test]
+    fn windows_are_listed_from_the_selection_outward() {
+        let mut state = state_with(&[("a", "v"), ("b", "w"), ("c", "x"), ("d", "y"), ("e", "z")]);
+        state.reset_selected_item();
+        state.select_next_item();
+        state.select_next_item();
+        assert_eq!(state.windows_by_distance(), [3, 2, 4, 1, 0]);
     }
 
     #[test]

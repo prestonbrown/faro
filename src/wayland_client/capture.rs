@@ -39,14 +39,21 @@ fn shm_format_rank(format: Format) -> Option<u8> {
 /// Converts a captured buffer to packed RGB, 3 bytes per pixel. `None` for a format
 /// `shm_format_rank` never picks.
 pub fn capture_to_rgb(format: Format, bytes: &[u8]) -> Option<Vec<u8>> {
+    fn convert(bytes: &[u8], order: impl Fn(&[u8; 4]) -> [u8; 3]) -> Vec<u8> {
+        let (pixels, _) = bytes.as_chunks();
+        let mut rgb = vec![0; pixels.len() * 3];
+        for (to, from) in rgb.as_chunks_mut().0.iter_mut().zip(pixels) {
+            *to = order(from);
+        }
+        rgb
+    }
     shm_format_rank(format)?;
-    let rgb = match format {
+    match format {
         // Little-endian words: the bytes in memory run blue, green, red, then alpha or padding.
-        Format::Argb8888 | Format::Xrgb8888 => bytes.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect(),
-        Format::Abgr8888 | Format::Xbgr8888 => bytes.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect(),
-        _ => return None,
-    };
-    Some(rgb)
+        Format::Argb8888 | Format::Xrgb8888 => Some(convert(bytes, |p| [p[2], p[1], p[0]])),
+        Format::Abgr8888 | Format::Xbgr8888 => Some(convert(bytes, |p| [p[0], p[1], p[2]])),
+        _ => None,
+    }
 }
 
 impl WaylandClient {
@@ -85,9 +92,11 @@ impl WaylandClient {
         );
     }
 
+    /// Gives up on a window's capture, if one is running.
     pub(super) fn end_capture(&mut self, id: u32) {
         if let Some(capture) = self.captures.remove(&id) {
             capture.destroy();
+            self.wl_tx.send(WaylandClientEvent::CaptureFailed(id)).unwrap();
         }
     }
 }

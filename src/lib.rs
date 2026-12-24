@@ -10,6 +10,7 @@ pub mod ipc;
 pub mod launch;
 pub mod memory;
 pub mod paths;
+pub mod preview_queue;
 pub mod raster_pool;
 pub mod renderer;
 pub mod sched;

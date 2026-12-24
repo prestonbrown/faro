@@ -24,6 +24,8 @@ pub enum WaylandClientEvent {
     TopLevelAppIdUpdate(u32, String),
     TopLevelRemoved(u32),
     ScreencopyDone(u32, Buffer, Format),
+    /// A capture ended without a picture.
+    CaptureFailed(u32),
     /// The compositor granted the token asked for with `request_activation_token`.
     ActivationToken(String),
 }

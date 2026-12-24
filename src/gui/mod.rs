@@ -200,7 +200,7 @@ impl Gui {
     }
 
     pub fn reveal(&mut self) {
-        self.state.reveal();
+        self.state.reveal(Instant::now());
     }
 
     pub fn is_held(&self) -> bool {
@@ -239,6 +239,11 @@ impl Gui {
     /// How far the opening fade is, 0 (transparent) to 1.
     pub fn open_progress(&self) -> f32 {
         self.state.open_progress()
+    }
+
+    /// The windows, the ones closest to the selection first.
+    pub fn windows_by_distance(&self) -> Vec<u32> {
+        self.state.windows_by_distance()
     }
 
     pub fn is_animating(&self) -> bool {

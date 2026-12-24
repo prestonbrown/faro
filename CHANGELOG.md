@@ -1,6 +1,6 @@
 # Faro changelog
 
-## 0.9.2 (not released yet)
+## 0.9.2 (2026-12-24)
 
 - After an update on Pop!_OS, Faro no longer runs at the installer's low priority until the next login, which made it slow to open and jerky on a busy machine.
 - The switcher appears right after its show delay: it shows the stored previews first and takes fresh ones once

@@ -1,5 +1,11 @@
 # Faro changelog
 
+## 0.9.3 (not released yet)
+
+- Reset to defaults can be undone, also after the settings window was closed right away.
+- Add app opens at the top with the cursor in the search field, Escape goes back, and it says when nothing matches.
+- Alt+Tab is the first setting. Render backend is now Graphics, with three choices.
+
 ## 0.9.2 (2026-12-24)
 
 - After an update on Pop!_OS, Faro no longer runs at the installer's low priority until the next login, which made it slow to open and jerky on a busy machine.

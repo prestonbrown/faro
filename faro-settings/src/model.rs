@@ -1,10 +1,16 @@
 //! The settings window's state changes, free of any UI toolkit: what each
 //! control edits, its limits, and how the pinned list and app picker behave.
 
-use std::{fs, os::unix::fs::MetadataExt, path::PathBuf, time::SystemTime};
+use std::{
+    fs, io,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 
 use faro::{
     config_worker::{self, Config, MaxWidth, RenderBackend, WindowConfig},
+    fs_util,
     ipc::Style,
 };
 
@@ -203,21 +209,21 @@ pub fn layout_at(index: usize) -> Option<Style> {
     Style::ALL.get(index).copied()
 }
 
-pub const BACKEND_NAMES: [&str; 4] = ["Default", "Vulkan", "Gl", "Software"];
+/// The choices under "Graphics". OpenGL has no entry of its own: a file that names it reads as the graphics card.
+pub const GRAPHICS_NAMES: [&str; 3] = ["Automatic", "Processor", "Graphics card"];
 
-const BACKENDS: [RenderBackend; 4] = [
-    RenderBackend::Default,
-    RenderBackend::Vulkan,
-    RenderBackend::Gl,
-    RenderBackend::Software,
-];
+const GRAPHICS: [RenderBackend; 3] = [RenderBackend::Default, RenderBackend::Software, RenderBackend::Vulkan];
 
-pub fn backend_index(backend: RenderBackend) -> usize {
-    BACKENDS.iter().position(|b| *b == backend).unwrap_or(0)
+pub fn graphics_index(backend: RenderBackend) -> usize {
+    match backend {
+        RenderBackend::Default => 0,
+        RenderBackend::Software => 1,
+        RenderBackend::Vulkan | RenderBackend::Gl => 2,
+    }
 }
 
-pub fn backend_at(index: usize) -> Option<RenderBackend> {
-    BACKENDS.get(index).copied()
+pub fn graphics_at(index: usize) -> Option<RenderBackend> {
+    GRAPHICS.get(index).copied()
 }
 
 /// Swaps the entry at `index` with the one above it. False when it is
@@ -470,6 +476,10 @@ impl Store {
 
     pub fn set_backend(&mut self, backend: RenderBackend) {
         self.apply(|config| {
+            // Choosing the entry already shown keeps what the file says.
+            if graphics_index(config.render_backend) == graphics_index(backend) {
+                return None;
+            }
             config.render_backend = backend;
             Some((&["render_backend"], config_worker::serialized_name(&backend).into()))
         });
@@ -477,14 +487,87 @@ impl Store {
 
     /// Removes every key Faro owns. This works on a file that parses as TOML
     /// but holds a bad value, which is how such a file gets fixed.
-    pub fn reset(&mut self) {
+    ///
+    /// The file as it was is first copied beside itself, and stays there until
+    /// `undo_reset` or `forget_reset`, also across a restart. While a copy is
+    /// there a further reset keeps it, so undo goes back to before the first.
+    /// Returns whether there is something to undo.
+    pub fn reset(&mut self) -> bool {
         let Some(path) = self.path.clone() else {
             self.load();
+            return false;
+        };
+        let pending = self.reset_pending();
+        let result = fs::read(&path).map_or_else(
+            |err| match err.kind() {
+                io::ErrorKind::NotFound => Ok(false),
+                _ => Err(err.into()),
+            },
+            |before| -> anyhow::Result<bool> {
+                if !pending {
+                    keep_copy(&path)?;
+                }
+                let changed = config_worker::reset_config(&path).and_then(|()| Ok(fs::read(&path)? != before));
+                if !pending && !matches!(changed, Ok(true)) {
+                    self.forget_reset();
+                }
+                changed
+            },
+        );
+        self.action_error = result.as_ref().err().map(|err| format!("{err:#}"));
+        self.load();
+        result.is_ok() && self.reset_pending()
+    }
+
+    /// Whether a reset can still be undone.
+    pub fn reset_pending(&self) -> bool {
+        self.copy_path().is_some_and(|copy| copy.exists())
+    }
+
+    /// Puts the file back exactly as it was before the reset.
+    pub fn undo_reset(&mut self) {
+        let (Some(path), Some(copy)) = (self.path.clone(), self.copy_path()) else {
             return;
         };
-        self.action_error = config_worker::reset_config(&path).err().map(|err| format!("{err:#}"));
+        let restored = fs::read(&copy)
+            .map_err(anyhow::Error::from)
+            .and_then(|old| fs_util::replace_atomically(&path, &old));
+        match restored {
+            Ok(_) => {
+                self.forget_reset();
+                self.action_error = None;
+            }
+            Err(err) => self.action_error = Some(format!("{err:#}")),
+        }
         self.load();
     }
+
+    /// Drops the copy: the reset stays.
+    pub fn forget_reset(&mut self) {
+        if let Some(copy) = self.copy_path() {
+            let _ = fs::remove_file(copy);
+        }
+    }
+
+    fn copy_path(&self) -> Option<PathBuf> {
+        Some(beside(self.path.as_ref()?, ".before-reset"))
+    }
+}
+
+/// `path` with `suffix` added to its file name.
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Copies the file at `path`, with its permissions, to the name `reset` keeps.
+/// The copy appears whole or not at all.
+fn keep_copy(path: &Path) -> anyhow::Result<()> {
+    let part = beside(path, ".before-reset.tmp");
+    fs::copy(path, &part)?;
+    fs::rename(&part, beside(path, ".before-reset"))?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -646,7 +729,7 @@ mod tests {
     }
 
     #[test]
-    fn layouts_and_backends_map_between_index_and_value() {
+    fn layouts_and_graphics_map_between_index_and_value() {
         for (i, style) in Style::ALL.iter().enumerate() {
             assert_eq!(layout_index(*style), i);
             assert_eq!(layout_at(i), Some(*style));
@@ -654,10 +737,92 @@ mod tests {
         assert_eq!(layout_at(6), None);
         assert_eq!(layout_index(Style::Carousel), 4);
         assert_eq!(LAYOUT_NAMES[layout_index(Style::Fan)], "Fan");
-        assert_eq!(backend_at(2), Some(RenderBackend::Gl));
-        assert_eq!(backend_index(RenderBackend::Software), 3);
-        assert_eq!(BACKEND_NAMES[backend_index(RenderBackend::Vulkan)], "Vulkan");
-        assert_eq!(backend_at(4), None);
+        assert_eq!(GRAPHICS_NAMES[graphics_index(RenderBackend::Default)], "Automatic");
+        assert_eq!(GRAPHICS_NAMES[graphics_index(RenderBackend::Software)], "Processor");
+        assert_eq!(GRAPHICS_NAMES[graphics_index(RenderBackend::Vulkan)], "Graphics card");
+        assert_eq!(GRAPHICS_NAMES[graphics_index(RenderBackend::Gl)], "Graphics card");
+        assert_eq!(graphics_at(0), Some(RenderBackend::Default));
+        assert_eq!(graphics_at(1), Some(RenderBackend::Software));
+        assert_eq!(graphics_at(2), Some(RenderBackend::Vulkan));
+        assert_eq!(graphics_at(3), None);
+    }
+
+    #[test]
+    fn choosing_the_graphics_entry_already_shown_keeps_the_file() {
+        let original = "render_backend = \"Gl\"\n";
+        let file = TempFile::new("gl", Some(original));
+        file.store().set_backend(RenderBackend::Vulkan);
+        assert_eq!(file.text(), original);
+        file.store().set_backend(RenderBackend::Software);
+        assert_eq!(file.store().config().render_backend, RenderBackend::Software);
+    }
+
+    const MINE: &str = "# mine\nstyle = \"fan\"\npinned = [\"b\", \"a\"]  # order\n\n[window]\npadding = 40\n";
+
+    #[test]
+    fn undo_puts_back_the_file_byte_for_byte_with_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let file = TempFile::new("undo", Some(MINE));
+        fs::set_permissions(&file.0, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut store = file.store();
+
+        assert!(store.reset());
+        assert_eq!(store.config(), &Config::default());
+        assert!(store.reset_pending());
+
+        store.undo_reset();
+
+        assert_eq!(file.text(), MINE);
+        assert_eq!(fs::metadata(&file.0).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(store.config().pinned, ["b", "a"]);
+        assert_eq!(store.banner(), None);
+        assert!(!store.reset_pending());
+    }
+
+    #[test]
+    fn a_reset_can_be_undone_after_a_restart_until_it_is_forgotten() {
+        let file = TempFile::new("restart", Some(MINE));
+        assert!(file.store().reset());
+
+        let mut later = file.store();
+        assert!(later.reset_pending());
+        later.undo_reset();
+        assert_eq!(file.text(), MINE);
+
+        let mut store = file.store();
+        assert!(store.reset());
+        store.forget_reset();
+        assert!(!file.store().reset_pending());
+        file.store().undo_reset();
+        assert_eq!(file.store().config(), &Config::default(), "a forgotten reset stays");
+    }
+
+    #[test]
+    fn a_second_reset_keeps_what_was_there_before_the_first() {
+        let file = TempFile::new("twice", Some(MINE));
+        let mut store = file.store();
+        assert!(store.reset());
+        store.set_blur(false);
+        assert!(store.reset());
+        store.undo_reset();
+        assert_eq!(file.text(), MINE);
+    }
+
+    #[test]
+    fn a_reset_that_changes_nothing_offers_no_undo() {
+        let missing = TempFile::new("undo-missing", None);
+        assert!(!missing.store().reset());
+        assert!(!missing.0.exists() && !missing.store().reset_pending());
+
+        let plain = TempFile::new("undo-plain", Some("# mine\nextra = 1\n"));
+        assert!(!plain.store().reset());
+        assert!(!plain.store().reset_pending());
+
+        let broken = TempFile::new("undo-broken", Some("style = = [\n"));
+        let mut store = broken.store();
+        assert!(!store.reset());
+        assert!(!store.reset_pending());
+        assert_eq!(broken.text(), "style = = [\n");
     }
 
     struct TempFile(PathBuf);
@@ -835,7 +1000,7 @@ mod tests {
     }
 
     #[test]
-    fn the_listed_names_match_what_is_written_to_the_file() {
+    fn the_layout_names_match_what_is_written_to_the_file() {
         for (index, style) in Style::ALL.into_iter().enumerate() {
             assert_eq!(
                 LAYOUT_NAMES[index].to_lowercase(),
@@ -843,9 +1008,6 @@ mod tests {
             );
         }
         assert_eq!(LAYOUT_NAMES.len(), Style::ALL.len());
-        for (index, backend) in BACKENDS.into_iter().enumerate() {
-            assert_eq!(BACKEND_NAMES[index], config_worker::serialized_name(&backend));
-        }
     }
 
     #[test]

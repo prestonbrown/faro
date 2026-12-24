@@ -139,6 +139,11 @@ Escape.
 
 ![The settings window](screenshots/settings.png)
 
+### Alt+Tab
+
+**Use Faro for Alt+Tab** shows whether COSMIC's two switcher shortcuts point at Faro. Turning it on also starts
+Faro at login. Turning it off gives the shortcuts back to COSMIC and stops starting Faro at login.
+
 ### Switcher
 
 | Setting | Default | What it does |
@@ -150,7 +155,7 @@ Escape.
 
 ### Pinned apps
 
-**Add app** opens a searchable list of installed apps; click one to pin it, or **Back** to leave. The arrows
+**Add app** opens a searchable list of installed apps; click one to pin it. **Back** or Escape leaves. The arrows
 change the order of pinned apps and the bin removes one.
 
 ![Adding a pinned app](screenshots/add-app.png)
@@ -172,20 +177,16 @@ Sizes are in pixels.
 
 ![Appearance, Alt+Tab and Advanced settings](screenshots/settings-more.png)
 
-### Alt+Tab
-
-**Use Faro for Alt+Tab** shows whether COSMIC's two switcher shortcuts point at Faro. Turning it on also starts
-Faro at login. Turning it off gives the shortcuts back to COSMIC and stops starting Faro at login.
-
 ### Advanced
 
-**Render backend** chooses what draws the switcher. **Default** and **Software** use the CPU and need the
-least memory. **Vulkan** and **Gl** use the graphics card and need more than 100 MB of extra memory; if no
-graphics driver works, Faro draws on the CPU. Faro restarts to apply a change, which empties
-Recently closed and forgets the order of windows.
+**Graphics** chooses what draws the switcher. **Automatic** and **Processor** use the CPU and need the
+least memory. **Graphics card** uses Vulkan and needs more than 100 MB of extra memory; if no graphics driver
+works, Faro draws on the CPU. To draw with OpenGL, set `render_backend = "Gl"` in the config file. Faro
+restarts to apply a change, which empties Recently closed and forgets the order of windows.
 
 **Reset** puts every setting back to its default, including the pinned apps. It removes Faro's settings from the
-config file, with any comments you wrote among them. There is no undo.
+config file, with any comments you wrote among them. **Undo** in the message that follows puts the file back as
+it was.
 
 ### About
 
@@ -326,7 +327,7 @@ the same.
 **Alt+Tab is bound to another program.** Faro leaves such a binding alone. Remove it in COSMIC Settings, then
 run `faro bind`.
 
-**The switcher is blank or does not appear.** Set **Render backend** to **Software**.
+**The switcher is blank or does not appear.** Set **Graphics** to **Processor**.
 
 **`Not using …/faro.toml`** in the settings window. The message gives the line at fault. Fix it in a text
 editor. **Reset** also works when only a value is wrong.

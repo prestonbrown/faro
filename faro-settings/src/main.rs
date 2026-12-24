@@ -5,6 +5,7 @@ mod model;
 
 use std::{
     path::{Path, PathBuf},
+    sync::LazyLock,
     time::Duration,
 };
 
@@ -12,8 +13,13 @@ use cosmic::ApplicationExt as _;
 use cosmic::{
     Element,
     app::{Core, Settings, Task},
-    iced::{Alignment, Length, Size},
-    widget::{self, ContextDrawer, about::About, settings},
+    iced::{Alignment, Length, Size, widget::operation::AbsoluteOffset},
+    widget::{
+        self, ContextDrawer,
+        about::About,
+        settings,
+        toaster::{Toast, Toasts},
+    },
 };
 use faro::{config_worker, icon_helper::IconHelper, launch, setup};
 use model::{AppChoice, NumField, PinOp, Store, WidthUnit};
@@ -23,6 +29,12 @@ const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const ICON_SIZE: u16 = 28;
 /// How often the file is checked for edits made elsewhere.
 const FILE_POLL: Duration = Duration::from_secs(1);
+/// How long "Settings reset" offers Undo.
+const UNDO_TIME: Duration = Duration::from_secs(15);
+/// The settings page's scroll area, so its position survives a visit to "Add app".
+static SETTINGS_SCROLL: LazyLock<widget::Id> = LazyLock::new(|| widget::Id::new("settings-scroll"));
+/// The "Add app" search field.
+static SEARCH_FIELD: LazyLock<widget::Id> = LazyLock::new(|| widget::Id::new("app-search"));
 
 fn main() -> cosmic::iced::Result {
     let settings = Settings::default()
@@ -57,6 +69,13 @@ enum Message {
     PickApp(String),
     AltTab(bool),
     Reset,
+    UndoReset,
+    /// The toast's close button.
+    CloseToast,
+    /// The time to undo the reset with this number is up.
+    ResetExpired(u32),
+    /// How far down the settings page is.
+    Scrolled(f32),
     ShowSwitcher,
     /// `faro show` finished; the text is why it failed.
     ShowSwitcherDone(Option<String>),
@@ -86,6 +105,11 @@ struct App {
     /// Under the Alt+Tab toggle: why turning it on did not take effect.
     alt_tab_note: Option<String>,
     about: About,
+    /// Holds the "Settings reset" toast, the only one there is.
+    toasts: Toasts<Message>,
+    /// Which reset the toast belongs to, so an older one's timer is ignored.
+    reset_number: u32,
+    scrolled: f32,
 }
 
 fn about() -> About {
@@ -98,7 +122,7 @@ fn about() -> About {
         .license("LGPL-3.0-only")
         .license_url("https://spdx.org/licenses/LGPL-3.0-only")
         .links([
-            ("Repository", REPOSITORY.to_owned()),
+            ("Source code", REPOSITORY.to_owned()),
             ("Support", format!("{REPOSITORY}/issues")),
         ])
 }
@@ -125,6 +149,41 @@ impl App {
         if self.store.config().pinned != before {
             self.rebuild_pinned_rows();
         }
+    }
+
+    /// Offers to take the last reset back. The old settings are kept until the
+    /// toast goes.
+    fn offer_undo(&mut self) -> Task<Message> {
+        self.drop_toast();
+        let number = self.reset_number;
+        // The toast's own timer is not used: it names a toast this window cannot
+        // tell from a later one.
+        drop(
+            self.toasts
+                .push(Toast::new("Settings reset").action("Undo".to_owned(), |_| Message::UndoReset)),
+        );
+        cosmic::task::future(async move {
+            tokio::time::sleep(UNDO_TIME).await;
+            Message::ResetExpired(number)
+        })
+    }
+
+    fn drop_toast(&mut self) {
+        self.toasts = Toasts::new(|_| Message::CloseToast);
+        self.reset_number += 1;
+    }
+
+    fn close_picker(&mut self) -> Task<Message> {
+        if self.picker.take().is_none() {
+            return Task::none();
+        }
+        cosmic::iced::widget::operation::scroll_to(
+            SETTINGS_SCROLL.clone(),
+            AbsoluteOffset {
+                x: None,
+                y: Some(self.scrolled),
+            },
+        )
     }
 
     fn set_alt_tab(&mut self, on: bool) {
@@ -178,8 +237,17 @@ impl cosmic::Application for App {
             bound: setup::is_bound_for_user(),
             alt_tab_note: None,
             about: about(),
+            toasts: Toasts::new(|_| Message::CloseToast),
+            reset_number: 0,
+            scrolled: 0.0,
         };
         app.rebuild_pinned_rows();
+        // A reset the last window closed on can still be taken back.
+        let undo = if app.store.reset_pending() {
+            app.offer_undo()
+        } else {
+            Task::none()
+        };
         let title = app.set_window_title("Faro Settings".into(), app.core.main_window_id().unwrap());
         let app_ids: Vec<String> = app.apps.iter().map(|app| app.app_id.clone()).collect();
         let icons = cosmic::task::future(async move {
@@ -196,7 +264,7 @@ impl cosmic::Application for App {
             .unwrap_or_default();
             Message::IconsResolved(found)
         });
-        (app, Task::batch([title, icons]))
+        (app, Task::batch([title, icons, undo]))
     }
 
     fn header_end(&self) -> Vec<Element<'_, Message>> {
@@ -225,9 +293,13 @@ impl cosmic::Application for App {
         )
     }
 
+    /// Closes the top thing: the About drawer, else the "Add app" page.
     fn on_escape(&mut self) -> Task<Message> {
-        self.core.set_show_context(false);
-        Task::none()
+        if self.core.show_context() {
+            self.core.set_show_context(false);
+            return Task::none();
+        }
+        self.close_picker()
     }
 
     fn subscription(&self) -> cosmic::iced::Subscription<Message> {
@@ -249,21 +321,45 @@ impl cosmic::Application for App {
                 }
             }
             Message::Backend(index) => {
-                if let Some(backend) = model::backend_at(index) {
+                if let Some(backend) = model::graphics_at(index) {
                     self.edit(|store| store.set_backend(backend));
                 }
             }
             Message::Pin(op) => self.edit(|store| store.pins(op)),
             Message::IconsResolved(icons) => model::fill_icons(&mut self.apps, icons),
-            Message::OpenPicker => self.picker = Some(String::new()),
-            Message::ClosePicker => self.picker = None,
+            Message::OpenPicker => {
+                self.picker = Some(String::new());
+                return cosmic::widget::text_input::focus(SEARCH_FIELD.clone());
+            }
+            Message::ClosePicker => return self.close_picker(),
+            Message::Scrolled(y) => self.scrolled = y,
             Message::PickerQuery(query) => self.picker = Some(query),
             Message::PickApp(app_id) => {
                 self.edit(|store| store.pins(PinOp::Add(app_id)));
-                self.picker = None;
+                return self.close_picker();
             }
             Message::AltTab(on) => self.set_alt_tab(on),
-            Message::Reset => self.edit(Store::reset),
+            Message::Reset => {
+                let mut undoable = false;
+                self.edit(|store| undoable = store.reset());
+                if undoable {
+                    return self.offer_undo();
+                }
+            }
+            Message::UndoReset => {
+                self.drop_toast();
+                self.edit(Store::undo_reset);
+            }
+            Message::CloseToast => {
+                self.drop_toast();
+                self.store.forget_reset();
+            }
+            Message::ResetExpired(number) => {
+                if number == self.reset_number {
+                    self.drop_toast();
+                    self.store.forget_reset();
+                }
+            }
             Message::ShowSwitcher => {
                 return cosmic::task::future(async {
                     let result =
@@ -298,13 +394,21 @@ impl cosmic::Application for App {
     fn view(&self) -> Element<'_, Message> {
         let page = match &self.picker {
             Some(query) => self.picker_view(query),
-            None => self.settings_view(),
+            None => widget::scrollable(centered(self.settings_view()))
+                .id(SETTINGS_SCROLL.clone())
+                .on_scroll(|view| Message::Scrolled(view.absolute_offset().y))
+                .into(),
         };
-        let page = widget::column::with_children(vec![page])
-            .max_width(720)
-            .padding([0, 16, 16, 16]);
-        widget::scrollable(widget::container(page).center_x(Length::Fill)).into()
+        widget::toaster(&self.toasts, page)
     }
+}
+
+/// A page's content in a column at most 720 wide, in the middle of the window.
+fn centered<'a>(content: Element<'a, Message>) -> Element<'a, Message> {
+    let column = widget::column::with_children(vec![content])
+        .max_width(720)
+        .padding([0, 16, 16, 16]);
+    widget::container(column).center_x(Length::Fill).into()
 }
 
 impl App {
@@ -320,10 +424,10 @@ impl App {
                     .into(),
             );
         }
+        page.push(self.alt_tab_section());
         page.push(self.switcher_section());
         page.push(self.pinned_section());
         page.push(self.appearance_section());
-        page.push(self.alt_tab_section());
         page.push(self.advanced_section());
         page.push(about_entry());
         settings::view_column(page).spacing(space.space_m).into()
@@ -429,7 +533,8 @@ impl App {
 
     fn picker_view(&self, query: &str) -> Element<'_, Message> {
         let mut list = widget::column::with_capacity(32).spacing(4);
-        for app in model::matching_apps(&self.apps, query, &self.store.config().pinned) {
+        let found = model::matching_apps(&self.apps, query, &self.store.config().pinned);
+        for app in &found {
             let row = widget::row::with_capacity(2)
                 .spacing(8)
                 .align_y(Alignment::Center)
@@ -442,7 +547,8 @@ impl App {
                     .on_press(Message::PickApp(app.app_id.clone())),
             );
         }
-        widget::column::with_children(vec![
+        // Back and the search field stay put; only the list scrolls.
+        let head = widget::column::with_children(vec![
             widget::row::with_children(vec![
                 widget::button::standard("Back").on_press(Message::ClosePicker).into(),
                 widget::text::title3("Add app").into(),
@@ -451,11 +557,20 @@ impl App {
             .align_y(Alignment::Center)
             .into(),
             widget::search_input("Search apps", query.to_owned())
+                .id(SEARCH_FIELD.clone())
                 .on_input(Message::PickerQuery)
                 .into(),
-            list.into(),
         ])
-        .spacing(12)
+        .spacing(12);
+        let found: Element<'_, Message> = if found.is_empty() {
+            widget::text::body("No apps found").into()
+        } else {
+            list.into()
+        };
+        widget::column::with_children(vec![
+            centered(head.into()),
+            widget::scrollable(centered(found)).height(Length::Fill).into(),
+        ])
         .into()
     }
 
@@ -488,8 +603,8 @@ impl App {
 
     fn advanced_section(&self) -> Element<'_, Message> {
         let backend = widget::dropdown(
-            model::BACKEND_NAMES.as_slice(),
-            Some(model::backend_index(self.store.config().render_backend)),
+            model::GRAPHICS_NAMES.as_slice(),
+            Some(model::graphics_index(self.store.config().render_backend)),
             Message::Backend,
         );
         settings::section()
@@ -497,8 +612,8 @@ impl App {
             .add(
                 settings::item_row(vec![
                     widget::column::with_children(vec![
-                        widget::text::body("Render backend").into(),
-                        widget::text::caption("Default and Software draw on the CPU and use the least memory. Vulkan and Gl use the GPU and over 100 MB more. Faro restarts to apply a change, which clears Recently closed").into(),
+                        widget::text::body("Graphics").into(),
+                        widget::text::caption("Restarts Faro").into(),
                     ])
                     .width(Length::Fill)
                     .into(),
@@ -509,7 +624,7 @@ impl App {
             )
             .add(settings::item(
                 "Reset to defaults",
-                widget::button::destructive("Reset").on_press(Message::Reset),
+                widget::button::standard("Reset").on_press(Message::Reset),
             ))
             .into()
     }
@@ -547,7 +662,84 @@ mod tests {
             bound: false,
             alt_tab_note: None,
             about: about(),
+            toasts: Toasts::new(|_| Message::CloseToast),
+            reset_number: 0,
+            scrolled: 0.0,
         }
+    }
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str, config: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("faro-settings-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("faro.toml"), config).unwrap();
+            TempDir(dir)
+        }
+
+        fn config(&self) -> String {
+            std::fs::read_to_string(self.0.join("faro.toml")).unwrap()
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const MINE: &str = "style = \"fan\"\npinned = [\"a\", \"b\"]\n";
+
+    #[test]
+    fn reset_can_be_undone_from_its_toast() {
+        let dir = TempDir::new("undo", MINE);
+        let mut app = app(&dir.0);
+        app.rebuild_pinned_rows();
+
+        let _ = app.update(Message::Reset);
+        assert!(app.pinned_rows.is_empty());
+        assert!(app.store.reset_pending());
+
+        let _ = app.update(Message::UndoReset);
+        assert_eq!(dir.config(), MINE);
+        assert_eq!(app.pinned_rows.len(), 2);
+        assert!(!app.store.reset_pending());
+    }
+
+    #[test]
+    fn closing_the_toast_or_its_time_running_out_keeps_the_reset() {
+        let dir = TempDir::new("expire", MINE);
+        let mut app = app(&dir.0);
+
+        let _ = app.update(Message::Reset);
+        let first = app.reset_number;
+        let _ = app.update(Message::Reset);
+        let _ = app.update(Message::ResetExpired(first));
+        assert!(app.store.reset_pending(), "an older toast's timer is ignored");
+        let _ = app.update(Message::ResetExpired(app.reset_number));
+        assert!(!app.store.reset_pending());
+        assert!(!dir.config().contains("pinned"));
+
+        std::fs::write(dir.0.join("faro.toml"), MINE).unwrap();
+        let _ = app.update(Message::Reset);
+        let _ = app.update(Message::CloseToast);
+        assert!(!app.store.reset_pending());
+    }
+
+    #[test]
+    fn escape_closes_the_drawer_first_and_then_add_app() {
+        let mut app = app(Path::new("/nonexistent"));
+        let _ = app.update(Message::OpenPicker);
+        let _ = app.update(Message::ToggleAbout);
+
+        let _ = app.on_escape();
+        assert!(!app.core.show_context());
+        assert!(app.picker.is_some());
+
+        let _ = app.on_escape();
+        assert!(app.picker.is_none());
     }
 
     #[test]

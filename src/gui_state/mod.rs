@@ -50,6 +50,8 @@ pub struct GuiState {
     /// The switcher is open but not yet shown: the opening fade waits for `reveal`.
     held: bool,
     last_tick: Option<Instant>,
+    /// A frame of the current move came late.
+    late_move: bool,
     layout_params: LayoutParams,
     layout_computed: LayoutComputed,
 }

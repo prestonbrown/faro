@@ -1,6 +1,7 @@
 //! Drawing for the 3D styles: carousel and fan.
 
 use super::*;
+use crate::gui_state::{StagePass, stage_passes};
 
 /// The row of icons under the carousel and fan.
 fn draw_dock(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &DrawCtx, pointer: &mut PointerState) {
@@ -31,6 +32,7 @@ struct CardSpec<'a> {
     header: f32,
     tint: Color32,
     title_angle: Option<f32>,
+    title_opacity: f32,
     title_scale: f32,
     badge: Option<usize>,
     age: String,
@@ -128,7 +130,9 @@ fn draw_warped_card(ui: &Ui, painter: &Painter, ctx: &DrawCtx, spec: &CardSpec, 
                 1,
                 Align::LEFT,
             );
-            place_text(ui, painter, job, map(badge.center()), angle, true);
+            let mut painter = painter.clone();
+            painter.multiply_opacity(spec.title_opacity);
+            place_text(ui, &painter, job, map(badge.center()), angle, true);
         }
         x += 28.0;
     }
@@ -149,6 +153,9 @@ fn draw_warped_card(ui: &Ui, painter: &Painter, ctx: &DrawCtx, spec: &CardSpec, 
         x += 28.0;
     }
     let Some(angle) = spec.title_angle else { return };
+    let mut painter = painter.clone();
+    painter.multiply_opacity(spec.title_opacity);
+    let painter = &painter;
     let mut right = spec.size.x - pad;
     if !spec.age.is_empty() {
         let job = text_job(
@@ -203,6 +210,20 @@ fn depth_tint(distance: f32, fade_from: f32, fade_over: f32) -> Color32 {
     Color32::from_rgba_premultiplied(l, l, l, (alpha * 255.0) as u8)
 }
 
+/// The painter for one drawing of a card with these screen `bounds`. A second drawing covers only its share of
+/// the overlap with the card before, whose bounds are `before`; this drawing's bounds take their place.
+fn pass_painter(painter: &Painter, over: Option<f32>, bounds: Rect, before: &mut Rect) -> Painter {
+    let before = std::mem::replace(before, bounds);
+    let Some(share) = over else { return painter.clone() };
+    let mut clip = painter.clip_rect();
+    if bounds.center().x < before.center().x {
+        clip.max.x = clip.max.x.min(egui::lerp(before.min.x..=bounds.max.x, share));
+    } else {
+        clip.min.x = clip.min.x.max(egui::lerp(before.max.x..=bounds.min.x, share));
+    }
+    painter.with_clip_rect(clip)
+}
+
 /// Registers a click target over a mapped card's bounding box.
 fn stage_target(
     ui: &Ui,
@@ -235,15 +256,11 @@ pub(super) fn draw_carousel(
     let center = pos2(stage.center().x + offset, stage.min.y + stage.height() * 0.43);
     let stage_painter = painter.with_clip_rect(stage.expand(4.0));
 
-    // Far cards first so nearer ones cover them.
-    let mut order: Vec<usize> = (0..layout.entries.len()).collect();
-    let distance = |position: usize| position as f32 - layout.selection_position;
-    order.retain(|&position| distance(position).abs() < metrics::CAROUSEL_SIDE_CARDS as f32 + 1.0);
-    order.sort_by(|a, b| distance(*b).abs().partial_cmp(&distance(*a).abs()).unwrap());
-
-    for position in order {
+    let reach = metrics::CAROUSEL_SIDE_CARDS as f32 + 1.0;
+    let mut before = Rect::NOTHING;
+    for StagePass { position, over } in stage_passes(layout.selection_position, layout.entries.len(), reach) {
         let Some(item) = layout.window(position) else { continue };
-        let d = distance(position);
+        let d = position as f32 - layout.selection_position;
         // Neighbors tuck in beside the center card; further ones stack behind them.
         let card = carousel_card(d, spread);
         let size = stage_card_size(item, thumb_height, header, pad);
@@ -254,10 +271,21 @@ pub(super) fn draw_carousel(
             center + Vec2::new(x, v * scale)
         };
         let map = |p: Pos2| project(p, false);
-        let flat = d.abs() < 0.04;
+        let local = Rect::from_min_size(Pos2::ZERO, size);
+        let corners = [
+            map(local.left_top()),
+            map(local.right_top()),
+            map(local.right_bottom()),
+            map(local.left_bottom()),
+        ];
+        let stage_painter = pass_painter(&stage_painter, over, Rect::from_points(&corners), &mut before);
+        // Titles are drawn flat, so they fade out before the card has turned enough to show it.
+        let title_opacity: f32 = 1.0 - d.abs() / 0.15;
 
         // Reflection: the card mirrored below itself, fading out.
-        if let Some((handle, _)) = item.get_preview() {
+        if over.is_none()
+            && let Some((handle, _)) = item.get_preview()
+        {
             let mirror = |p: Pos2| project(p, true);
             let thumb_local = Rect::from_min_max(pos2(pad, header), pos2(size.x - pad, size.y - pad));
             let fill = Fill::Texture {
@@ -279,25 +307,21 @@ pub(super) fn draw_carousel(
             size,
             header,
             tint: depth_tint(d, 3.5, 3.0),
-            title_angle: flat.then_some(0.0),
+            title_angle: (title_opacity > 0.0).then_some(0.0),
+            title_opacity: title_opacity.max(0.0),
             title_scale: 1.0,
             badge: layout.number_badge(position),
             age: age_label(item.last_active(), ctx.now),
             affine: false,
         };
         draw_warped_card(ui, &stage_painter, ctx, &spec, &map);
-        let local = Rect::from_min_size(Pos2::ZERO, size);
         if layout.selected_item == Some(position) && d.abs() < 0.5 {
             let stroke = Stroke::new(2.5, palette.accent.gamma_multiply(1.0 - d.abs() * 2.0));
             stage_painter.add(warped_outline(local, STAGE_RADIUS, &map, stroke));
         }
-        let corners = [
-            map(local.left_top()),
-            map(local.right_top()),
-            map(local.right_bottom()),
-            map(local.left_bottom()),
-        ];
-        stage_target(ui, ctx, layout, pointer, corners, position);
+        if over.is_none() {
+            stage_target(ui, ctx, layout, pointer, corners, position);
+        }
     }
 
     draw_dock(ui, painter, layout, ctx, pointer);
@@ -324,16 +348,11 @@ pub(super) fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &
     let offset = stage_focus_offset(Style::Fan, layout.entries.len(), layout.selection_position) * spread;
     let pivot = pos2(stage.center().x + offset, selected_center_y + radius + lift_height);
     let stage_painter = painter.with_clip_rect(stage.expand(4.0));
-    let distance = |position: usize| position as f32 - layout.selection_position;
     let reach = metrics::FAN_SIDE_CARDS as f32 + 1.0;
-    let mut order: Vec<usize> = (0..layout.entries.len())
-        .filter(|&p| distance(p).abs() < reach)
-        .collect();
-    order.sort_by(|a, b| distance(*b).abs().partial_cmp(&distance(*a).abs()).unwrap());
-
-    for position in order {
+    let mut before = Rect::NOTHING;
+    for StagePass { position, over } in stage_passes(layout.selection_position, layout.entries.len(), reach) {
         let Some(item) = layout.window(position) else { continue };
-        let d = distance(position);
+        let d = position as f32 - layout.selection_position;
         let FanCard {
             angle,
             lift,
@@ -348,18 +367,27 @@ pub(super) fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &
             card_center + Vec2::new(v.x * cos - v.y * sin, v.x * sin + v.y * cos)
         };
         let local = Rect::from_min_size(Pos2::ZERO, size);
+        let corners = [
+            map(local.left_top()),
+            map(local.right_top()),
+            map(local.right_bottom()),
+            map(local.left_bottom()),
+        ];
+        let stage_painter = pass_painter(&stage_painter, over, Rect::from_points(&corners), &mut before);
         let card_tint = depth_tint(d * 0.6, 4.5, 3.0);
 
         // Soft drop shadow under each card.
         let shadow_map = |p: Pos2| map(p) + Vec2::new(0.0, 10.0 + 8.0 * lift);
         let shadow_color = Color32::from_black_alpha((60.0 * card_tint.a() as f32 / 255.0) as u8);
-        stage_painter.add(Shape::mesh(warped_rounded_rect(
-            local.expand(4.0),
-            STAGE_RADIUS + 4.0,
-            Fill::Solid(shadow_color),
-            &shadow_map,
-            Grid::FLAT,
-        )));
+        if over.is_none() {
+            stage_painter.add(Shape::mesh(warped_rounded_rect(
+                local.expand(4.0),
+                STAGE_RADIUS + 4.0,
+                Fill::Solid(shadow_color),
+                &shadow_map,
+                Grid::FLAT,
+            )));
+        }
 
         let spec = CardSpec {
             item,
@@ -367,6 +395,7 @@ pub(super) fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &
             header,
             tint: card_tint,
             title_angle: Some(angle),
+            title_opacity: 1.0,
             title_scale: scale,
             badge: layout.number_badge(position),
             age: age_label(item.last_active(), ctx.now),
@@ -376,23 +405,15 @@ pub(super) fn draw_fan(ui: &Ui, painter: &Painter, layout: &LayoutResult, ctx: &
 
         let selected = layout.selected_item == Some(position);
         if selected && d.abs() < 0.6 {
-            stage_painter.add(warped_outline(
-                local,
-                STAGE_RADIUS,
-                &map,
-                Stroke::new(2.5, palette.accent),
-            ));
+            let stroke = Stroke::new(2.5, palette.accent.gamma_multiply(1.0 - d.abs() / 0.6));
+            stage_painter.add(warped_outline(local, STAGE_RADIUS, &map, stroke));
         } else if layout.is_same_app_as_selection(position) {
             let stroke = Stroke::new(1.5, palette.accent.gamma_multiply(0.55 * card_tint.a() as f32 / 255.0));
             stage_painter.add(warped_outline(local, STAGE_RADIUS, &map, stroke));
         }
-        let corners = [
-            map(local.left_top()),
-            map(local.right_top()),
-            map(local.right_bottom()),
-            map(local.left_bottom()),
-        ];
-        stage_target(ui, ctx, layout, pointer, corners, position);
+        if over.is_none() {
+            stage_target(ui, ctx, layout, pointer, corners, position);
+        }
     }
 
     draw_dock(ui, painter, layout, ctx, pointer);

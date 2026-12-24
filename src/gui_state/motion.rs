@@ -18,6 +18,14 @@ const SPRING_FREQUENCY: f32 = 15.0;
 
 const SPRING_DAMPING: f32 = 0.68;
 
+/// The most time one frame may move things by, about two 60 Hz refreshes. When frames come later than that,
+/// a move takes longer instead of jumping.
+const MAX_STEP: f32 = 0.034;
+
+/// A frame this long after the one before makes the rest of the move stop at its target: an overshoot
+/// looks smooth only with enough frames to show it.
+const LATE_FRAME: f32 = 0.025;
+
 /// Moves `current` toward `target` by the share an exponential approach at
 /// `ANIMATION_RATE` covers in `dt` seconds. Never overshoots.
 pub fn approach(current: f32, target: f32, dt: f32) -> f32 {
@@ -71,6 +79,10 @@ impl GuiState {
         self.held
     }
 
+    pub fn selection_position(&self) -> f32 {
+        self.selection_position
+    }
+
     pub fn open_progress(&self) -> f32 {
         self.open_progress
     }
@@ -79,16 +91,23 @@ impl GuiState {
     pub fn tick(&mut self, now: Instant) -> bool {
         let dt = self
             .last_tick
-            .map_or(0.0, |last| now.duration_since(last).as_secs_f32().min(0.25));
+            .map_or(0.0, |last| now.duration_since(last).as_secs_f32());
         self.last_tick = Some(now);
+        self.late_move |= dt > LATE_FRAME;
+        let dt = dt.min(MAX_STEP);
 
         if !self.held {
             self.open_progress = (self.open_progress + dt / OPEN_DURATION).min(1.0);
         }
         let target = self.selected_item as f32;
         if self.style() == Style::Carousel {
-            (self.selection_position, self.selection_velocity) =
-                spring(self.selection_position, self.selection_velocity, target, dt);
+            let (position, velocity) = spring(self.selection_position, self.selection_velocity, target, dt);
+            let passed = (target - self.selection_position) * (target - position) < 0.0;
+            (self.selection_position, self.selection_velocity) = if self.late_move && passed {
+                (target, 0.0)
+            } else {
+                (position, velocity)
+            };
         } else {
             self.selection_position = approach(self.selection_position, target, dt);
             self.selection_velocity = 0.0;
@@ -101,6 +120,7 @@ impl GuiState {
             // Frames stop while nothing moves, so the next animation's first
             // frame must not count the idle time since this one.
             self.last_tick = None;
+            self.late_move = false;
         }
         animating
     }
@@ -196,9 +216,6 @@ mod tests {
             state.open_progress
         );
         assert!(state.is_animating());
-        // A first frame that is 80 ms late shows the fade half done.
-        state.tick(reveal + Duration::from_millis(80));
-        assert!((0.5..0.7).contains(&state.open_progress), "{}", state.open_progress);
         let animating = run_ticks(&mut state, reveal, 32, 1500);
         assert_eq!(state.open_progress, 1.0);
         assert!(!animating);
@@ -324,6 +341,67 @@ mod tests {
         let start = Instant::now();
         state.tick(start);
         assert!(state.is_animating());
-        assert!(!state.tick(start + Duration::from_millis(200)));
+        assert!(!run_ticks(&mut state, start, 16, 200));
+    }
+
+    /// Moves a carousel of six from the second to the third window, or on to the fourth when a second press
+    /// comes at frame `again`, with these gaps between frames, and returns every position shown.
+    fn carousel_path(gaps_ms: &[u64], again: Option<usize>) -> Vec<f32> {
+        let windows = many(6);
+        let mut state = state_with(&refs(&windows));
+        state.set_style_override(Some(Style::Carousel));
+        state.reset_selected_item();
+        let mut now = Instant::now();
+        while state.tick(now) {
+            now += Duration::from_millis(16);
+        }
+        state.select_next_item();
+        state.tick(now);
+        let mut path = vec![state.selection_position];
+        for (frame, gap) in gaps_ms.iter().cycle().enumerate() {
+            if again == Some(frame) {
+                state.select_next_item();
+            }
+            now += Duration::from_millis(*gap);
+            let moving = state.tick(now);
+            path.push(state.selection_position);
+            if !moving {
+                return path;
+            }
+            assert!(frame < 600, "never settled");
+        }
+        unreachable!()
+    }
+
+    fn largest_step(path: &[f32]) -> f32 {
+        path.windows(2).map(|w| w[1] - w[0]).fold(0.0, f32::max)
+    }
+
+    fn never_backward(path: &[f32]) -> bool {
+        path.windows(2).all(|w| w[1] >= w[0])
+    }
+
+    #[test]
+    fn late_frames_slow_a_carousel_move_down_instead_of_jumping() {
+        for gaps in [&[60][..], &[250], &[16, 16, 120, 16, 45]] {
+            let path = carousel_path(gaps, None);
+            assert_eq!((path[0], *path.last().unwrap()), (1.0, 2.0));
+            assert!(largest_step(&path) < 0.27, "{gaps:?}: {path:?}");
+            assert!(never_backward(&path), "{gaps:?}: {path:?}");
+            assert!(path.iter().all(|&p| p <= 2.0), "{gaps:?} overshot: {path:?}");
+        }
+        // The same frames, only later: the same steps.
+        assert_eq!(carousel_path(&[60], None), carousel_path(&[250], None));
+    }
+
+    #[test]
+    fn a_second_press_mid_move_with_late_frames_keeps_going_smoothly() {
+        for gaps in [&[60][..], &[16, 90, 33]] {
+            let path = carousel_path(gaps, Some(3));
+            assert_eq!(*path.last().unwrap(), 3.0);
+            assert!(largest_step(&path) < 0.45, "{gaps:?}: {path:?}");
+            assert!(never_backward(&path), "{gaps:?}: {path:?}");
+            assert!(path.iter().all(|&p| p <= 3.0), "{gaps:?} overshot: {path:?}");
+        }
     }
 }

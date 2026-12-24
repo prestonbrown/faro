@@ -7,6 +7,10 @@
   nothing moves.
 - Faro draws ahead of other programs while it is open. On Pop!_OS the package asks for that through the system's
   scheduler service; elsewhere it depends on the system's limits. Apps started from Faro run at an ordinary priority.
+- On a busy machine the carousel and fan move more slowly instead of jumping, and overlapping cards no longer trade
+  places from one frame to the next.
+- No more flicker from drawing a frame while the previous one is still being shown, or from previews that change
+  while cards move.
 - Smoother carousel and fan animations on a busy machine: a frame takes less than half the processor time.
 - Faro's log says so when it was started at a lowered priority.
 - The package now includes the licenses of the libraries and fonts built into it.

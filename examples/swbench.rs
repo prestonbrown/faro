@@ -10,6 +10,8 @@
 //! - `STEPS=n` changes the number of selection steps.
 //! - `THREADS=n` draws on n threads (default 1), the calling thread included unless `CACHE=1`.
 //! - `PACED=1` waits for a 60 Hz tick before each frame, so the threads sleep between frames as they do in the daemon.
+//! - `JUMPS=n` advances the animation clock by n microseconds per frame and reports how much of the picture
+//!   changes from one frame to the next, so a small n shows anything that changes at once.
 //! - `FAVOR=1` asks for the daemon's thread priority, to measure scheduling under load.
 //!
 //! `swbench diff A.png B.png [OUT.png]` prints the largest and mean channel difference of two images and
@@ -50,6 +52,8 @@ fn preview(seed: u32) -> Vec<u8> {
             } else {
                 base + y / 8
             };
+            // Neighbors differ as much as a dark and a light window do.
+            let v = if seed % 2 == 0 { v / 4 } else { 255 - v / 4 };
             px.extend([v as u8, (v + seed as usize) as u8, (v / 2 + x / 16) as u8]);
         }
     }
@@ -95,6 +99,8 @@ fn diff_images(a: &str, b: &str) {
     );
 }
 
+type Pixels = Vec<[u8; 4]>;
+
 struct Bench {
     gui: Gui,
     points: (f32, f32),
@@ -109,6 +115,9 @@ struct Bench {
     paced: bool,
     start: Instant,
     clock: Instant,
+    tick: Duration,
+    /// The last frame, and the mean channel difference between each pair of frames.
+    jumps: Option<(Pixels, Vec<f64>)>,
     ui_ms: Vec<f64>,
     raster_ms: Vec<f64>,
     upstream_ms: Vec<f64>,
@@ -120,7 +129,7 @@ struct Bench {
 impl Bench {
     /// Renders one frame 1/60 s after the last; returns false once the animation is at rest.
     fn frame(&mut self, record: bool) {
-        self.clock += Duration::from_micros(16_667);
+        self.clock += self.tick;
         if self.paced {
             // The next 60 Hz tick, as a compositor's frame callback would come.
             let since = self.start.elapsed().as_micros() as u64;
@@ -146,6 +155,14 @@ impl Bench {
         if record {
             self.ui_ms.push(t1.ms_since(t0));
             self.raster_ms.push(t2.ms_since(t1));
+        }
+        if let Some((last, jumps)) = &mut self.jumps {
+            let pairs = self.pixels.as_flattened().iter().zip(last.as_flattened());
+            let sum: u64 = pairs.map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+            if record {
+                jumps.push(sum as f64 / (last.len() * 4) as f64);
+            }
+            last.copy_from_slice(&self.pixels);
         }
         if let Some((renderer, pixels)) = &mut self.upstream {
             pixels.fill([0; 4]);
@@ -209,6 +226,7 @@ fn main() {
     let banded = std::env::var_os("CACHE").is_none();
     let helpers = std::env::var("THREADS").map_or(0, |n| n.parse::<usize>().unwrap() - 1);
     let compare = std::env::var_os("COMPARE").is_some();
+    let jumps: Option<u64> = std::env::var("JUMPS").ok().map(|n| n.parse().unwrap());
     let mut bench = Bench {
         gui,
         points: (w as f32, h as f32),
@@ -232,6 +250,8 @@ fn main() {
         paced: std::env::var_os("PACED").is_some(),
         start: Instant::now(),
         clock: Instant::now(),
+        tick: Duration::from_micros(jumps.unwrap_or(16_667)),
+        jumps: jumps.map(|_| (vec![[0; 4]; size.0 * size.1], Vec::new())),
         ui_ms: Vec::new(),
         raster_ms: Vec::new(),
         upstream_ms: Vec::new(),
@@ -263,6 +283,14 @@ fn main() {
         percentile(&mut total, 0.95),
         percentile(&mut total, 1.0)
     );
+    if let Some((_, jumps)) = &mut bench.jumps {
+        println!(
+            "change per frame: med {:.3} p95 {:.3} max {:.3}",
+            percentile(jumps, 0.5),
+            percentile(jumps, 0.95),
+            percentile(jumps, 1.0)
+        );
+    }
     if compare {
         println!(
             "upstream raster med {:.1} p95 {:.1}",

@@ -68,6 +68,10 @@ impl GuiState {
         self.held
     }
 
+    pub fn open_progress(&self) -> f32 {
+        self.open_progress
+    }
+
     /// Advances animations to `now`. Returns whether any is still running.
     pub fn tick(&mut self, now: Instant) -> bool {
         let dt = self

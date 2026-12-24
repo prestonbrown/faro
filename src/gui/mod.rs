@@ -236,6 +236,11 @@ impl Gui {
         self.state.set_style_override(style);
     }
 
+    /// How far the opening fade is, 0 (transparent) to 1.
+    pub fn open_progress(&self) -> f32 {
+        self.state.open_progress()
+    }
+
     pub fn is_animating(&self) -> bool {
         self.state.is_animating()
     }

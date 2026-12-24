@@ -78,6 +78,9 @@ pub struct Daemon {
 
     /// When the current show request arrived, until its first frame is painted.
     first_frame_since: Option<Instant>,
+
+    /// When a held switcher was revealed, until its first visible frame is painted.
+    visible_since: Option<Instant>,
 }
 
 /// When a freshly requested switcher should appear. A switcher kept open by
@@ -231,6 +234,12 @@ fn spawn_page_out_hook() {
     });
 }
 
+/// Test hook: with `FARO_TEST_HOLD` set, `--stay-open` waits out the show delay too, so a session
+/// without a real keyboard can time it. Only in `page-out-test` builds.
+fn hold_for_test() -> bool {
+    cfg!(feature = "page-out-test") && std::env::var_os("FARO_TEST_HOLD").is_some()
+}
+
 /// Replaces this process with a fresh run of the same binary and arguments,
 /// keeping its process ID. Returns only if that fails.
 fn restart_in_place() -> anyhow::Error {
@@ -300,6 +309,7 @@ impl Daemon {
             settings_request: SettingsRequest::default(),
             reveal_deadline: None,
             first_frame_since: None,
+            visible_since: None,
         };
 
         Daemon::run_loop(&mut daemon).await
@@ -571,7 +581,11 @@ impl Daemon {
                 } else {
                     self.gui.set_style_override(style);
                     let delay = self.config_handle.get_config().window.show_delay;
-                    let deadline = reveal_at(Instant::now(), !self.required_modifiers.is_empty(), delay);
+                    let deadline = reveal_at(
+                        Instant::now(),
+                        !self.required_modifiers.is_empty() || hold_for_test(),
+                        delay,
+                    );
                     self.reveal_deadline = deadline;
                     self.update_visibility(true)?;
                 }
@@ -638,6 +652,8 @@ impl Daemon {
         if !self.visible || !self.gui.is_held() {
             return Ok(());
         }
+        tracing::trace!("revealed");
+        self.visible_since = Some(Instant::now());
         self.gui.reveal();
         self.wayland_client.set_blur(
             &self.wayland_client_q.handle(),
@@ -783,6 +799,7 @@ impl Daemon {
             self.renderer.destroy_surface(&mut self.wayland_client)?;
             self.wayland_client.destroy_surfaces();
             self.first_frame_since = None;
+            self.visible_since = None;
 
             for (id, (pixels, width)) in self.pending_previews.drain() {
                 self.gui.update_item_preview(id, &pixels, width);
@@ -800,6 +817,15 @@ impl Daemon {
         tracing::trace!("painted");
         if let Some(since) = self.first_frame_since.take() {
             tracing::info!("first frame {:.1} ms", since.elapsed().as_secs_f64() * 1000.0);
+        }
+
+        if self.gui.open_progress() > 0.0
+            && let Some(since) = self.visible_since.take()
+        {
+            tracing::info!(
+                "visible {:.1} ms after the show delay",
+                since.elapsed().as_secs_f64() * 1000.0
+            );
         }
 
         // Keep frames coming while something is moving.

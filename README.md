@@ -106,7 +106,8 @@ LGPL-3.0-only, see [LICENSE](LICENSE). Faro began as a port of
 same license.
 
 `vendor/egui_software_backend` is the [egui_software_backend](https://github.com/DGriffin91/egui_software_backend)
-0.0.3 crate by DGriffin91, under MIT OR Apache-2.0, changed for speed. Both license files are in that folder.
+0.0.3 crate by DGriffin91, under MIT OR Apache-2.0, changed for speed: it draws
+frames in bands straight into the buffer, skips covered pixels and samples textures in fixed point. Both license files are in that folder.
 
 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md) lists the licenses of the libraries and fonts built into Faro.
 Regenerate it with `scripts/gen-third-party.py > THIRD-PARTY-LICENSES.md`.

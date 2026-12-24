@@ -55,26 +55,23 @@ and 5K is not faster than 3440 in them for any reason but load: the switcher win
 size in points on both screens, so a 3440x1440 buffer (1536x622) has fewer pixels than the 5K one
 (1920x778).
 
-Render time under load (`swbench`, 5120x2160 at 125%, four raster threads, 12 windows, wall time of the
-raster step, median / p95 / max ms; median of three runs each). The synthetic load is 30 busy-loop
-processes on a 32-thread machine; "none" adds no load, but other builds were running (1-minute load 18-24).
+Render time under load, measured in a nested session: 14 large windows, carousel, 5120x2160 at 125%, a 1920x778
+buffer, layout and raster per frame, median / p95 / max ms. The load is 30 busy loops on a 32-thread
+machine that was also running builds (1-minute load 85-120).
 
-| Load | Raster thread scheduling | fan | carousel |
+| Build | Thread priority | ms per frame | within 16.7 ms |
 |---|---|---|---|
-| none (machine load 18-24) | default | 6.4 / 9.1 / 16.9 | 7.5 / 8.9 / 11.7 |
-| none (machine load 18-24) | nice -10, 100 us slice | 5.9 / 7.7 / 9.7 | 7.9 / 9.4 / 14.0 |
-| 30 busy loops at nice 0 (load 19-37) | default | 20.5 / 32.8 / 40.8 | 28.3 / 45.2 / 56.1 |
-| 30 busy loops at nice 0 (load 19-37) | nice -10, 100 us slice | 14.9 / 23.3 / 39.0 | 23.8 / 33.0 / 53.7 |
-| 30 busy loops at nice 10 (load 36-37) | default | 16.0 / 23.7 / 36.9 | 24.9 / 35.9 / 49.5 |
-| 30 busy loops at nice 10 (load 36-37) | nice -10, 100 us slice | 14.5 / 24.0 / 38.4 | 20.7 / 34.9 / 52.8 |
+| 0.9.1 | nice 0 | 32.5 / 50.2 / 77.8 | 8 % |
+| 0.9.1 | raster threads nice -10 | 28.5 / 49.0 / 57.2 | 8 % |
+| 0.9.2 | nice 0 | 18.9 / 31.0 / 43.1 | 38 % |
+| 0.9.2 | nice -3 | 17.3 / 28.2 / 44.4 | 46 % |
+| 0.9.2 | nice -10 | 8.6 / 12.8 / 25.9 | 98 % |
 
-The raster threads set a nice value of -10 and a 100 us time slice when the kernel allows it
-(`RLIMIT_NICE`; the slice needs no privilege). That shortens fan and carousel frames under load by
-10-30 % at the median, but not to 60 Hz: with every core busy a frame still waits for a core and shares
-it with a hyper-threaded sibling. Nice alone (-5, -10) and the slice alone each gave less than both
-together; setting them on the thread that builds the frame as well made no difference, so only the raster
-threads are touched. Run-queue wait of a raster thread (`/proc/PID/task/TID/schedstat`) was 2.5 s
-against 1.1 s of CPU in 4 s of the default run under nice-0 load, and 1.5 s against 1.9 s with the settings.
+Under load the drawing thread uses about 1.5 ms of processor time per frame and spends the rest waiting for a
+turn, so priority matters more than drawing less: frames with half the pixels gave 61 % against 50 % at nice 0.
+While the switcher is open, the daemon loop and the raster threads ask for nice -10. The kernel allows it
+when `RLIMIT_NICE` does; the Debian package also ships a system76-scheduler assignment that gives the daemon
+nice -10. Image jobs and started programs go back to nice 0.
 
 Where the time went (callgrind on a synthetic frame sequence, `examples/swbench.rs`): about half of a
 fan or carousel frame was bilinear texture sampling in the per-pixel float path, then triangle row
@@ -85,7 +82,11 @@ setup (a fan thumbnail was about 600 triangles), then the per-primitive tile cac
    no destination read for opaque pixels, and texture coordinates taken from exact edge weights.
 2. Fan cards use flat meshes (an affine mapping needs no grid lines), carousel cards subdivide
    across only.
-3. Rasterizing runs on a pool of up to four threads that exists only while the switcher is shown.
+3. Rasterizing runs on the daemon loop and up to seven helper threads that exist only while the switcher is
+   shown (`src/raster_pool.rs`). A helper that has not woken up is not waited for.
+4. Frames are drawn straight into the buffer in bands of 32 rows, without the per-primitive tile cache, and
+   pixels that a later opaque picture covers are skipped. Textured rows use AVX2 where the processor has it.
+5. A frame is drawn only into a buffer the compositor has released, so two are in use while cards move.
 
 `swbench` (same frames, same process, 5K window, wall time of the raster step, four threads):
 fan 6.5 ms and carousel 8.5 ms against 33.8 and 47.2 ms for upstream. Against the GPU renderer in vdesk,

@@ -31,6 +31,8 @@ and the config keys. Keep it in step when behavior changes.
 - `src/ipc.rs`: the CLI-to-daemon socket under `$XDG_RUNTIME_DIR/faro/`.
 - `faro-settings/`: the settings window. `model.rs` holds its testable logic, and
   `main.rs` holds the view.
+- `src/raster_pool.rs`, `src/sched.rs`: the threads that help draw a frame, and thread priority.
+- `src/preview_queue.rs`: the order in which an open switcher takes fresh previews, one at a time at rest.
 - `src/memory.rs`: heap trim, arena cap and swap read-back. `docs/memory.md` has the budget.
 - `tools/`: `vdesk.sh` and `race.sh`, live testing in a hidden session; `memory-check.sh` is the memory gate.
 - `packaging/`: `package.sh` builds the `.deb` and tarball into `dist/`. It also holds the

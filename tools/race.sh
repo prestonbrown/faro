@@ -1,8 +1,9 @@
 #!/bin/bash
 # usage (inside vdesk.sh only): race.sh <faro binary> <log> <cycles> [screenshot]
+# BACKEND picks render_backend; the counts of surfaces are of the graphics card's, so Software reports none.
 [ -n "$FARO_HIDDEN_SESSION" ] || { echo "run this through tools/vdesk.sh"; exit 1; }
 B=$1; L=$2; N=$3
-mkdir -p $XDG_CONFIG_HOME/faro; echo 'render_backend = "Default"' > $XDG_CONFIG_HOME/faro/faro.toml
+mkdir -p $XDG_CONFIG_HOME/faro; echo "render_backend = \"${BACKEND:-Vulkan}\"" > $XDG_CONFIG_HOME/faro/faro.toml
 cosmic-term > /dev/null 2>&1 & T1=$!; cosmic-term >/dev/null 2>&1 & T2=$!
 RUST_LOG=debug $B daemon > $L 2>&1 & P=$!
 trap 'kill $P $T1 $T2 2>/dev/null' EXIT

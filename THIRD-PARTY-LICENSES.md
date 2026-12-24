@@ -247,7 +247,7 @@ Fonts built into the programs: Ubuntu Light, Hack, Noto Emoji and emoji-icon-fon
 | lazy_static | 1.5.0 | MIT OR Apache-2.0 | [954f335b8baf](#text-954f335b8baf), [9e0027807b0c](#text-9e0027807b0c) |
 | lebe | 0.5.3 | BSD-3-Clause | [2ac8da4536fb](#text-2ac8da4536fb) |
 | libc | 0.2.191 | MIT OR Apache-2.0 | [85ad950cce87](#text-85ad950cce87), [c96302294382](#text-c96302294382) |
-| libcosmic | 1.0.0 | MPL-2.0 (from license text) | [7e635dc350ac](#text-7e635dc350ac), [9f6ffa4d4ceb](#text-9f6ffa4d4ceb), [4b89d4518bd1](#text-4b89d4518bd1) |
+| libcosmic | 1.0.0 | MPL-2.0 (from license text) | [9f6ffa4d4ceb](#text-9f6ffa4d4ceb), [7e635dc350ac](#text-7e635dc350ac), [4b89d4518bd1](#text-4b89d4518bd1) |
 | libloading | 0.8.9 | ISC | [bbf1ea3140c4](#text-bbf1ea3140c4) |
 | libm | 0.2.16 | MIT | [5f5535fee8ec](#text-5f5535fee8ec) |
 | lilt | 0.8.2 | MIT | [8ed4ff279c17](#text-8ed4ff279c17) |

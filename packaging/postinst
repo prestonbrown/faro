@@ -35,6 +35,8 @@ start_directly() {
 }
 
 if [ "$1" = "configure" ]; then
+    # Reads the priority this package asks for (system76-scheduler/process-scheduler/faro.kdl).
+    systemctl reload com.system76.Scheduler.service >/dev/null 2>&1 || true
     loginctl list-users --no-legend 2>/dev/null | while read -r uid user _; do
         session=$(pgrep -u "$uid" -x cosmic-session | head -n 1)
         [ -n "$session" ] || continue

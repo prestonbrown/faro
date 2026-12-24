@@ -5,8 +5,8 @@
 - After an update on Pop!_OS, Faro no longer runs at the installer's low priority until the next login, which made it slow to open and jerky on a busy machine.
 - The switcher appears right after its show delay: it shows the stored previews first and takes fresh ones once
   nothing moves.
-- Apps started from Faro run at an ordinary priority, and Faro draws at a higher one while it is open, where the
-  system allows it.
+- Faro draws ahead of other programs while it is open. On Pop!_OS the package asks for that through the system's
+  scheduler service; elsewhere it depends on the system's limits. Apps started from Faro run at an ordinary priority.
 - Smoother carousel and fan animations on a busy machine: a frame takes less than half the processor time.
 - Faro's log says so when it was started at a lowered priority.
 - The package now includes the licenses of the libraries and fonts built into it.

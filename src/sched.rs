@@ -78,6 +78,10 @@ impl Drop for Favored {
 pub fn drop_favor() {
     if current_nice() < 0 {
         set_nice(0, 0);
+        // The disk priority that goes with the nice value: "none", of the calling thread.
+        const WHO_PROCESS: libc::c_int = 1;
+        // SAFETY: a plain system call on the calling thread.
+        unsafe { libc::syscall(libc::SYS_ioprio_set, WHO_PROCESS, 0, 0) };
     }
 }
 

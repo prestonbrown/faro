@@ -241,6 +241,11 @@ impl Gui {
         self.state.open_progress()
     }
 
+    /// Where the moving selection is, in entries.
+    pub fn selection_position(&self) -> f32 {
+        self.state.selection_position()
+    }
+
     /// The windows, the ones closest to the selection first.
     pub fn windows_by_distance(&self) -> Vec<u32> {
         self.state.windows_by_distance()

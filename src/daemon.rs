@@ -1,13 +1,15 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     mem,
     time::{Duration, Instant},
 };
 
 use anyhow::Context;
 use fast_image_resize::images::Image;
+use smithay_client_toolkit::reexports::client::protocol::wl_shm::Format;
 use smithay_client_toolkit::reexports::client::{EventQueue, backend::ReadEventsGuard};
 use smithay_client_toolkit::seat::keyboard::Modifiers;
+use smithay_client_toolkit::shm::slot::Buffer;
 use tokio::{
     io::unix::AsyncFd,
     sync::mpsc::{self, UnboundedReceiver, UnboundedSender},
@@ -52,7 +54,10 @@ pub struct Daemon {
     preview_resizer: ImageResizer<u32>,
 
     gui: Gui,
+    /// The compositor has been asked to say when the next frame is due.
     pending_repaint: bool,
+    /// Something other than a running animation asked for the next frame.
+    repaint_wanted: bool,
 
     /// Previews that arrived while the switcher was open and would change an
     /// item's width; applied on hide so the open layout doesn't reflow.
@@ -80,6 +85,8 @@ pub struct Daemon {
 
     /// Windows that get a fresh preview while the switcher is open.
     preview_queue: PreviewQueue,
+    /// Previews to go on with once nothing moves.
+    put_off: VecDeque<Picture>,
 
     /// Keeps the loop, which draws, ahead of other programs while the switcher is open.
     favored: Option<Favored>,
@@ -164,6 +171,14 @@ fn preview_action(visible: bool, current: Option<[usize; 2]>, incoming: [usize; 
     } else {
         PreviewAction::Hold
     }
+}
+
+/// A preview on its way from the compositor to the screen.
+enum Picture {
+    /// A window's own contents, as the compositor copied them.
+    Captured(u32, Buffer, Format),
+    /// Scaled down, ready to show.
+    Resized(u32, Image<'static>),
 }
 
 /// What woke the daemon loop.
@@ -308,6 +323,7 @@ impl Daemon {
             preview_resizer,
             gui: Gui::new(config_handle.get_config()),
             pending_repaint: false,
+            repaint_wanted: false,
             pending_previews: HashMap::new(),
             ipc_listener,
             visible: false,
@@ -318,6 +334,7 @@ impl Daemon {
             config_handle,
             settings_request: SettingsRequest::default(),
             preview_queue: PreviewQueue::default(),
+            put_off: VecDeque::new(),
             reveal_deadline: None,
             favored: None,
             first_frame_since: None,
@@ -397,10 +414,7 @@ impl Daemon {
     async fn handle(&mut self, wake: Wake) -> anyhow::Result<()> {
         match wake {
             Wake::Reveal => self.reveal(),
-            Wake::NextPreview => {
-                self.refresh_next_preview();
-                Ok(())
-            }
+            Wake::NextPreview => self.refresh_next_preview(),
             Wake::SettingsTokenTimeout => {
                 if self.settings_request.expired(Instant::now()) {
                     self.open_settings(None)?;
@@ -420,7 +434,7 @@ impl Daemon {
                 self.pending_repaint = false;
                 self.paint()
             }
-            Wake::Preview(id, preview_image) => self.handle_preview(id, preview_image),
+            Wake::Preview(id, preview_image) => self.take_picture(Picture::Resized(id, preview_image)),
             Wake::Ipc(result) => {
                 let command = result.context("ipc server has crashed")?;
                 tracing::debug!("ipc event: {:?}", command);
@@ -505,7 +519,11 @@ impl Daemon {
             }
             WaylandClientEvent::PaintRequest => {
                 self.pending_repaint = false;
-                self.paint()?;
+                if self.repaint_wanted || self.gui.is_animating() {
+                    self.paint()?;
+                } else {
+                    self.refresh_next_preview()?;
+                }
             }
             WaylandClientEvent::ModifierChange => {
                 let wl_modifiers = self.wayland_client.get_modifiers();
@@ -544,26 +562,39 @@ impl Daemon {
                 self.fit_if_visible()?;
             }
             WaylandClientEvent::ScreencopyDone(id, buffer, format) => {
-                let _span = tracing::trace_span!("Resize", id = id).entered();
-                tracing::trace!("start");
-
-                let pixels = self
-                    .wayland_client
-                    .get_buffer_mut(&buffer, |slice| capture_to_rgb(format, slice));
-                if let Some(pixels) = pixels {
-                    let (width, height) = (pixels.len() as u32 / buffer.height() as u32 / 3, buffer.height() as u32);
-                    self.preview_resizer.resize_rgb_pixels(
-                        id,
-                        (pixels, width),
-                        self.gui.calculate_preview_size((width, height)),
-                    );
-                } else {
-                    tracing::warn!("Skipping capture {id}: unsupported pixel format {format:?}");
-                    self.preview_done(id);
-                }
+                self.take_picture(Picture::Captured(id, buffer, format))?;
             }
-            WaylandClientEvent::CaptureFailed(id) => self.preview_done(id),
+            WaylandClientEvent::CaptureFailed(id) => self.preview_done(id)?,
         }
+        Ok(())
+    }
+
+    /// Works on a preview's next stage, or puts it off while cards move: converting a capture takes the time
+    /// of a frame, and a picture changing under way shows as flicker.
+    fn take_picture(&mut self, picture: Picture) -> anyhow::Result<()> {
+        if self.visible && (self.gui.is_held() || self.gui.is_animating()) {
+            self.put_off.push_back(picture);
+            return Ok(());
+        }
+        match picture {
+            Picture::Captured(id, buffer, format) => self.handle_capture(id, &buffer, format),
+            Picture::Resized(id, preview_image) => self.handle_preview(id, preview_image),
+        }
+    }
+
+    fn handle_capture(&mut self, id: u32, buffer: &Buffer, format: Format) -> anyhow::Result<()> {
+        let _span = tracing::trace_span!("Resize", id = id).entered();
+        tracing::trace!("start");
+        let pixels = self
+            .wayland_client
+            .get_buffer_mut(buffer, |slice| capture_to_rgb(format, slice));
+        let Some(pixels) = pixels else {
+            tracing::warn!("Skipping capture {id}: unsupported pixel format {format:?}");
+            return self.preview_done(id);
+        };
+        let (width, height) = (pixels.len() as u32 / buffer.height() as u32 / 3, buffer.height() as u32);
+        self.preview_resizer
+            .resize_rgb_pixels(id, (pixels, width), self.gui.calculate_preview_size((width, height)));
         Ok(())
     }
 
@@ -583,8 +614,7 @@ impl Daemon {
                     .insert(id, (preview_image.buffer().to_vec(), preview_image.width()));
             }
         }
-        self.preview_done(id);
-        Ok(())
+        self.preview_done(id)
     }
 
     fn handle_ipc(&mut self, command: IpcCommand) -> anyhow::Result<()> {
@@ -644,19 +674,25 @@ impl Daemon {
         self.visible && !self.pending_repaint && !self.gui.is_held() && !self.gui.is_animating()
     }
 
-    fn preview_done(&mut self, id: u32) {
+    fn preview_done(&mut self, id: u32) -> anyhow::Result<()> {
         self.preview_queue.finished(id);
-        self.refresh_next_preview();
+        self.refresh_next_preview()
     }
 
-    /// Captures the next window whose preview is due, once the open switcher is at rest.
-    fn refresh_next_preview(&mut self) {
-        if self.at_rest()
-            && let Some(id) = self.preview_queue.next(Instant::now())
-        {
+    /// Once the open switcher is at rest: goes on with a preview that was put off, or else captures the next
+    /// window whose preview is due.
+    fn refresh_next_preview(&mut self) -> anyhow::Result<()> {
+        if !self.at_rest() {
+            return Ok(());
+        }
+        if let Some(picture) = self.put_off.pop_front() {
+            return self.take_picture(picture);
+        }
+        if let Some(id) = self.preview_queue.next(Instant::now()) {
             self.wayland_client
                 .capture_toplevel(id, &self.wayland_client_q.handle());
         }
+        Ok(())
     }
 
     fn handle_gui_event(&mut self, event: GuiEvent) -> anyhow::Result<()> {
@@ -723,6 +759,7 @@ impl Daemon {
     }
 
     fn request_repaint(&mut self) -> anyhow::Result<()> {
+        self.repaint_wanted = true;
         if self.pending_repaint {
             return Ok(());
         }
@@ -844,6 +881,12 @@ impl Daemon {
         } else {
             self.favored = None;
             self.preview_queue.clear();
+            for picture in mem::take(&mut self.put_off) {
+                // An unconverted capture is dropped; the next round of captures replaces it.
+                if let Picture::Resized(..) = picture {
+                    self.take_picture(picture)?;
+                }
+            }
             self.configured = false;
             self.renderer.destroy_surface(&mut self.wayland_client)?;
             self.wayland_client.destroy_surfaces();
@@ -860,8 +903,16 @@ impl Daemon {
     }
 
     fn paint(&mut self) -> anyhow::Result<()> {
+        self.repaint_wanted = false;
+        // While something moves, one commit carries both the picture and the request for the next frame.
+        if self.visible && self.gui.is_animating() && !self.pending_repaint {
+            self.pending_repaint = true;
+            self.wayland_client
+                .request_paint_with_next_commit(&self.wayland_client_q.handle());
+        }
+
         self.renderer.render(&mut self.wayland_client, &mut self.gui)?;
-        tracing::trace!("painted");
+        tracing::trace!("painted, selection at {:.4}", self.gui.selection_position());
         if let Some(since) = self.first_frame_since.take() {
             tracing::info!("first frame {:.1} ms", since.elapsed().as_secs_f64() * 1000.0);
         }
@@ -875,11 +926,11 @@ impl Daemon {
             );
         }
 
-        // Keep frames coming while something is moving.
+        // Something started to move in this very frame.
         if self.visible && self.gui.is_animating() {
             self.request_repaint()?;
         }
-        self.refresh_next_preview();
+        self.refresh_next_preview()?;
 
         // Update cursor icon
         use smithay_client_toolkit::seat::pointer::CursorIcon;

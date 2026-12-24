@@ -181,19 +181,28 @@ impl WaylandClient {
         Ok(buffer)
     }
 
+    /// Whether the compositor is done reading `buffer`, so that it may be drawn into.
+    pub fn is_free(&mut self, buffer: &Buffer) -> bool {
+        buffer.canvas(&mut self.pool).is_some()
+    }
+
     pub fn get_buffer_mut<T>(&mut self, buffer: &Buffer, handle_buffer: impl FnOnce(&mut [u8]) -> T) -> T {
         let canvas = buffer.canvas(&mut self.pool).unwrap();
 
         handle_buffer(canvas)
     }
 
+    /// Puts `buffer` on screen. It is not free again until the compositor releases it.
     pub fn update_surface_buffer(&mut self, buffer: &Buffer) {
         let Some(Surfaces { wl_surface, .. }) = &mut self.surfaces else {
             tracing::warn!("No active surface");
             return;
         };
 
-        wl_surface.attach(Some(buffer.wl_buffer()), 0, 0);
+        if let Err(err) = buffer.attach_to(wl_surface) {
+            tracing::warn!("Drew into a buffer still in use: {err}");
+            return;
+        }
         wl_surface.damage_buffer(0, 0, buffer.stride() / 4, buffer.height());
         wl_surface.commit();
     }

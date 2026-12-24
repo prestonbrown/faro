@@ -224,10 +224,18 @@ impl WaylandClient {
         }
     }
 
+    /// Asks for a `PaintRequest` at the next refresh.
     pub fn request_paint(&mut self, qh: &QueueHandle<Self>) {
+        self.request_paint_with_next_commit(qh);
+        if let Some(surfaces) = &self.surfaces {
+            surfaces.wl_surface.commit();
+        }
+    }
+
+    /// Asks for a `PaintRequest` at the refresh that shows the next committed frame.
+    pub fn request_paint_with_next_commit(&mut self, qh: &QueueHandle<Self>) {
         if let Some(surfaces) = &self.surfaces {
             surfaces.wl_surface.frame(qh, surfaces.wl_surface.clone());
-            surfaces.wl_surface.commit();
         }
     }
 

@@ -406,7 +406,8 @@ impl Renderer for WgpuRenderer {
 const MAX_HELPERS: usize = 7;
 
 pub struct SoftwareRenderer {
-    buffer: Option<Buffer>,
+    /// Buffers of the surface's size: one, and more while the compositor still reads the earlier ones.
+    buffers: Vec<Buffer>,
     scale: f32,
     sw_render: EguiSoftwareRender,
     pool: Option<RasterPool>,
@@ -431,7 +432,7 @@ impl SoftwareRenderer {
         let sw_render = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
 
         Self {
-            buffer: None,
+            buffers: Vec::new(),
             scale: 1.0,
             sw_render,
             pool: None,
@@ -452,14 +453,14 @@ impl Renderer for SoftwareRenderer {
         tracing::debug!("creating {width}x{height} px buffer at scale {scale}");
         self.scale = scale;
         self.pool.get_or_insert_with(raster_pool);
-        self.buffer = wayland_client.create_buffer(width as i32, height as i32)?.into();
+        self.buffers = vec![wayland_client.create_buffer(width as i32, height as i32)?];
         tracing::debug!("created buffer");
         request_paint.send(())?;
         Ok(())
     }
 
     fn destroy_surface(&mut self, _: &mut WaylandClient) -> anyhow::Result<()> {
-        self.buffer.take();
+        self.buffers.clear();
         self.pool.take();
         Ok(())
     }
@@ -467,12 +468,19 @@ impl Renderer for SoftwareRenderer {
     fn render(&mut self, wayland_client: &mut WaylandClient, gui: &mut Gui) -> anyhow::Result<()> {
         tracing::trace!("render requested!!");
         // A paint queued just before the switcher hid arrives after its buffer is gone.
-        let Some(buffer) = &mut self.buffer else {
+        let Some(first) = self.buffers.first() else {
             tracing::debug!("Render called but no buffer");
             return Ok(());
         };
 
-        let (width, height) = (buffer.stride() / 4, buffer.height());
+        let (width, height) = (first.stride() / 4, first.height());
+        let free = self.buffers.iter().position(|buffer| wayland_client.is_free(buffer));
+        let index = free.unwrap_or(self.buffers.len());
+        if free.is_none() {
+            self.buffers.push(wayland_client.create_buffer(width, height)?);
+        }
+        let buffer = &self.buffers[index];
+        tracing::trace!("drawing into buffer {} of {}", index + 1, self.buffers.len());
         let (textures_delta, clipped_primitives) =
             gui.get_output(width as f32 / self.scale, height as f32 / self.scale, self.scale);
 

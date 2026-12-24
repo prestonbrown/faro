@@ -3,8 +3,9 @@ use egui::Vec2;
 
 use crate::{
     BufferMutRef,
-    color::{SelectedImpl, vec4_to_u8x4},
-    egui_texture::{EguiTexture, bilinear_texels, lerp_u8x4, mul_u8x4},
+    color::{SampleRow, SelectedImpl, Tint, vec4_to_u8x4},
+    egui_texture::{EguiTexture, bilinear_texels, lerp_u8x4, mul_u8x4, tint_over},
+    math::vec4::Vec4,
     raster::{
         bary::SingleStepper,
         span::{calc_row_span, step_rcp},
@@ -54,12 +55,6 @@ fn draw_tri_impl<
         Default::default()
     };
 
-    let mut vert_uv_stepper = if vert_uvs_vary {
-        stepper.attr(&draw.uv, sp_inv_area)
-    } else {
-        Default::default()
-    };
-
     let max_cols = ss_max.x - ss_min.x;
 
     // Textured rows take their start and step straight from the exact edge weights, so error does not
@@ -67,80 +62,71 @@ fn draw_tri_impl<
     let uv_plane = UvPlane::new(&stepper, &draw.uv, sp_inv_area);
 
     for ss_y in ss_min.y..ss_max.y {
+        if buffer.is_covered(ss_min.x as usize, ss_max.x as usize, ss_y as usize) {
+            stepper.row_step();
+            if vert_col_vary {
+                vert_col_stepper.row_step();
+            }
+            continue;
+        }
         stepper.row_start();
         if vert_col_vary {
             vert_col_stepper.row_start();
         }
-        if vert_uvs_vary {
-            vert_uv_stepper.row_start();
-        }
 
         if let Some((start, end)) = calc_row_span(&stepper, max_cols, &step_rcp) {
-            if vert_col_vary {
-                vert_col_stepper.attr += vert_col_stepper.step_x * start as f32;
-            }
-            if vert_uvs_vary {
-                vert_uv_stepper.attr += vert_uv_stepper.step_x * start as f32;
-            }
-            let ss_start = (ss_min.x + start) as usize;
-            let ss_end = (ss_min.x + end) as usize;
-
-            if vert_uvs_vary && !vert_col_vary {
-                draw_textured_span(
-                    buffer,
-                    texture,
-                    draw,
-                    uv_plane.at(&stepper, start),
-                    uv_plane.step_x,
-                    ss_start..ss_end,
-                    ss_y as usize,
-                    alpha_blend,
-                );
-            } else if alpha_blend && !vert_uvs_vary {
-                let dst = buffer.get_mut_span(ss_start, ss_end, ss_y as usize);
+            let y = ss_y as usize;
+            for (ss_start, ss_end) in buffer.uncovered((ss_min.x + start) as usize, (ss_min.x + end) as usize, y) {
+                if ss_start >= ss_end {
+                    continue;
+                }
+                let start = ss_start as i64 - ss_min.x;
+                if vert_uvs_vary {
+                    let tint = if vert_col_vary {
+                        let color = vert_col_stepper.attr + vert_col_stepper.step_x * start as f32;
+                        Tint::ramp(color, vert_col_stepper.step_x, ss_end - ss_start)
+                    } else {
+                        Tint::constant(draw.const_vert_color_u8x4)
+                    };
+                    draw_textured_span(
+                        simd_impl,
+                        buffer,
+                        texture,
+                        tint,
+                        uv_plane.at(&stepper, start),
+                        uv_plane.step_x,
+                        ss_start..ss_end,
+                        y,
+                        alpha_blend,
+                    );
+                    continue;
+                }
+                let color_step = vert_col_stepper.step_x;
+                let mut color = vert_col_stepper.attr;
                 if vert_col_vary {
+                    color += color_step * start as f32;
+                }
+                let dst = buffer.get_mut_span(ss_start, ss_end, y);
+                if vert_col_vary && alpha_blend {
                     simd_impl.egui_blend_u8_slice_one_src_tinted_fn(
                         draw.const_tex_color_u8x4,
                         || {
-                            let v = vec4_to_u8x4(&vert_col_stepper.attr);
-                            vert_col_stepper.col_step();
+                            let v = vec4_to_u8x4(&color);
+                            color += color_step;
                             v
                         },
                         dst,
                     )
-                } else {
+                } else if vert_col_vary {
+                    for pixel in dst.iter_mut() {
+                        *pixel =
+                            crate::color::GenericImpl.unorm_mult4x4(vec4_to_u8x4(&color), draw.const_tex_color_u8x4);
+                        color += color_step;
+                    }
+                } else if alpha_blend {
                     simd_impl.egui_blend_u8_slice_one_src(draw.const_tri_color_u8x4, dst)
-                }
-            } else {
-                for ss_x in ss_start..ss_end {
-                    let src = if vert_uvs_vary || vert_col_vary {
-                        let tex_color = if vert_uvs_vary {
-                            texture.sample_bilinear(vert_uv_stepper.attr)
-                        } else {
-                            draw.const_tex_color_u8x4
-                        };
-                        let vert_color = if vert_col_vary {
-                            vec4_to_u8x4(&vert_col_stepper.attr)
-                        } else {
-                            draw.const_vert_color_u8x4
-                        };
-                        crate::color::GenericImpl.unorm_mult4x4(vert_color, tex_color)
-                        //^ `simd_impl.unorm_mult4x4` is slower at least in avx2 and sse4.1
-                    } else {
-                        draw.const_tri_color_u8x4
-                    };
-                    let pixel = buffer.get_mut(ss_x, ss_y as usize);
-                    *pixel = if alpha_blend {
-                        simd_impl.egui_blend_u8(src, *pixel)
-                    } else {
-                        src
-                    };
-                    if vert_col_vary {
-                        vert_col_stepper.col_step();
-                    }
-                    if vert_uvs_vary {
-                        vert_uv_stepper.col_step();
-                    }
+                } else {
+                    dst.fill(draw.const_tri_color_u8x4);
                 }
             }
         };
@@ -148,9 +134,6 @@ fn draw_tri_impl<
         stepper.row_step();
         if vert_col_vary {
             vert_col_stepper.row_step();
-        }
-        if vert_uvs_vary {
-            vert_uv_stepper.row_step();
         }
     }
 }
@@ -185,25 +168,61 @@ impl UvPlane {
     }
 }
 
-/// One row of a textured triangle with a constant tint: bilinear samples of `texture`, stepped in 16.16
+impl Tint {
+    pub(crate) fn constant(color: [u8; 4]) -> Self {
+        Tint::Constant(u32::from_ne_bytes(color))
+    }
+
+    /// Starts at `color` (channels in 0..1) and adds `step` per pixel for `n` pixels.
+    fn ramp(color: Vec4, step: Vec4, n: usize) -> Self {
+        let last = color + step * (n - 1) as f32;
+        let (from, to) = (vec4_to_u8x4(&color), vec4_to_u8x4(&last));
+        if from == to {
+            return Tint::constant(from);
+        }
+        let fixed = |v: f32| to_fixed(v.clamp(0.0, 1.0) * 255.0);
+        let (first, last) = (<[f32; 4]>::from(color).map(fixed), <[f32; 4]>::from(last).map(fixed));
+        // Stepping between two in-range ends keeps every pixel in range; the half rounds to nearest.
+        let step = core::array::from_fn(|c| (last[c] - first[c]) / (n - 1).max(1) as i32);
+        Tint::Ramp(first.map(|v| v + 0x8000), step)
+    }
+}
+
+impl Tint {
+    /// Draws the sample `src` onto `pixel` and moves on to the next pixel's tint.
+    #[inline(always)]
+    fn apply(&mut self, src: u32, blend: bool, pixel: &mut [u8; 4]) {
+        let tint = match self {
+            Tint::Constant(tint) => *tint,
+            Tint::Ramp(color, _) => u32::from_ne_bytes(color.map(|v| (v >> 16) as u8)),
+        };
+        *self = self.after(1);
+        *pixel = if blend {
+            tint_over(src, tint, u32::from_ne_bytes(*pixel))
+        } else {
+            mul_u8x4(src, tint)
+        }
+        .to_ne_bytes();
+    }
+}
+
+/// One row of a textured triangle: bilinear samples of `texture`, stepped in 16.16
 /// fixed point from `uv` by `uv_step` per pixel. Matches `EguiTexture::sample_bilinear` for clamped textures.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
 pub(crate) fn draw_textured_span(
+    simd_impl: impl SelectedImpl,
     buffer: &mut BufferMutRef,
     texture: &EguiTexture,
-    draw: &DrawInfo,
+    mut tint: Tint,
     uv: Vec2,
     uv_step: Vec2,
     xs: core::ops::Range<usize>,
     y: usize,
     alpha_blend: bool,
 ) {
-    let tint = draw.const_vert_color_u8x4;
-    let white = tint == [255; 4];
-    let tint32 = u32::from_ne_bytes(tint);
     // A fully opaque source replaces the destination.
-    let blend = alpha_blend && !(texture.opaque && tint[3] == 255);
+    let blend = alpha_blend && !(texture.opaque && matches!(tint, Tint::Constant(tint) if tint >> 24 == 255));
     let dst = buffer.get_mut_span(xs.start, xs.end, y);
     let n = dst.len();
 
@@ -220,13 +239,7 @@ pub(crate) fn draw_textured_span(
     if !clamped || !in_range(sx, dsx) || !in_range(sy, dsy) {
         let mut uv = uv;
         for pixel in dst.iter_mut() {
-            let src = texture.sample_bilinear(uv);
-            let src = if white {
-                src
-            } else {
-                mul_u8x4(tint32, u32::from_ne_bytes(src)).to_ne_bytes()
-            };
-            *pixel = if blend { blend_over(src, *pixel) } else { src };
+            tint.apply(u32::from_ne_bytes(texture.sample_bilinear(uv)), blend, pixel);
             uv += uv_step;
         }
         return;
@@ -244,16 +257,23 @@ pub(crate) fn draw_textured_span(
     let (min_y, max_y) = range(fy, dfy);
     if min_x >= 0 && max_x < wext as i64 && min_y >= 0 && max_y < hext as i64 {
         // Every four-texel neighborhood is inside the texture: no clamping.
-        for pixel in dst.iter_mut() {
+        let row = SampleRow {
+            texels: data,
+            width,
+            start: [fx, fy],
+            step: [dfx, dfy],
+        };
+        // SAFETY: the row's coordinate range was checked against the texture above.
+        let done = unsafe { simd_impl.sample_row(&row, tint, blend, dst) };
+        tint = tint.after(done);
+        fx += dfx * done as i32;
+        fy += dfy * done as i32;
+        for pixel in &mut dst[done..] {
             let index = (fy >> 16) as usize * width + (fx >> 16) as usize;
             // SAFETY: the row's coordinate range was checked against the texture above.
-            let mut src =
+            let src =
                 unsafe { bilinear_texels(data, index, width, ((fx >> 8) & 0xFF) as u32, ((fy >> 8) & 0xFF) as u32) };
-            if !white {
-                src = mul_u8x4(tint32, src);
-            }
-            let src = src.to_ne_bytes();
-            *pixel = if blend { blend_over(src, *pixel) } else { src };
+            tint.apply(src, blend, pixel);
             fx += dfx;
             fy += dfy;
         }
@@ -271,12 +291,8 @@ pub(crate) fn draw_textured_span(
         let p = |i: usize| u32::from_ne_bytes(data[i]);
         let top = lerp_u8x4(p(row0 + x0c), p(row0 + x1c), wx);
         let bottom = lerp_u8x4(p(row1 + x0c), p(row1 + x1c), wx);
-        let mut src = lerp_u8x4(top, bottom, wy);
-        if !white {
-            src = mul_u8x4(tint32, src);
-        }
-        let src = src.to_ne_bytes();
-        *pixel = if blend { blend_over(src, *pixel) } else { src };
+        let src = lerp_u8x4(top, bottom, wy);
+        tint.apply(src, blend, pixel);
         fx += dfx;
         fy += dfy;
     }
@@ -287,12 +303,6 @@ pub(crate) fn draw_textured_span(
 #[inline(always)]
 fn to_fixed(v: f32) -> i32 {
     (v * 65536.0).round() as i32
-}
-
-/// Premultiplied source over destination, matching `SelectedImpl::egui_blend_u8`.
-#[inline(always)]
-fn blend_over(src: [u8; 4], dst: [u8; 4]) -> [u8; 4] {
-    crate::color::GenericImpl.egui_blend_u8(src, dst)
 }
 
 #[cfg(test)]

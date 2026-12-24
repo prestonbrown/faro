@@ -3,6 +3,7 @@
 ## 0.9.2 (not released yet)
 
 - After an update on Pop!_OS, Faro no longer runs at the installer's low priority until the next login, which made it slow to open and jerky on a busy machine.
+- Smoother carousel and fan animations on a busy machine: a frame takes less than half the processor time.
 - Faro's log says so when it was started at a lowered priority.
 - The package now includes the licenses of the libraries and fonts built into it.
 

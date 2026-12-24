@@ -24,6 +24,7 @@ use crate::{
     render::{draw_egui_mesh, egui_orient2df},
 };
 
+mod banded;
 pub(crate) mod color;
 pub(crate) mod egui_texture;
 pub(crate) mod hash;
@@ -588,6 +589,8 @@ impl EguiSoftwareRender {
                         height,
                         width_extent: width - 1,
                         height_extent: height - 1,
+                        first_row: 0,
+                        covered: &[],
                     };
 
                     let offset = -vec2(cropped_min.x.floor(), cropped_min.y.floor());
@@ -1014,6 +1017,12 @@ pub struct BufferMutRef<'a> {
     pub height: usize,
     pub width_extent: usize,
     pub height_extent: usize,
+    /// The image row `data` starts at, when it holds only a band of the image. Rows are always given
+    /// in image coordinates.
+    first_row: usize,
+    /// Per image row, the columns `start..end` that need no drawing because something opaque is drawn
+    /// over them later. Empty when everything is drawn.
+    covered: &'a [[u32; 2]],
 }
 
 impl<'a> BufferMutRef<'a> {
@@ -1026,12 +1035,34 @@ impl<'a> BufferMutRef<'a> {
             height,
             width_extent: width - 1,
             height_extent: height - 1,
+            first_row: 0,
+            covered: &[],
+        }
+    }
+
+    /// Whether all of `start..end` in row `y` is covered.
+    #[inline(always)]
+    pub(crate) fn is_covered(&self, start: usize, end: usize, y: usize) -> bool {
+        self.covered
+            .get(y)
+            .is_some_and(|&[from, to]| from as usize <= start && end <= to as usize)
+    }
+
+    /// The parts of `start..end` in row `y` left and right of the covered columns; either may be empty.
+    #[inline(always)]
+    pub(crate) fn uncovered(&self, start: usize, end: usize, y: usize) -> [(usize, usize); 2] {
+        match self.covered.get(y) {
+            Some(&[from, to]) if from < to => {
+                let (from, to) = (from as usize, to as usize);
+                [(start, end.min(from).max(start)), (start.max(to).min(end), end)]
+            }
+            _ => [(start, end), (end, end)],
         }
     }
 
     #[inline(always)]
     pub fn get_range(&self, start: usize, end: usize, y: usize) -> Range<usize> {
-        let row_start = y * self.width;
+        let row_start = (y - self.first_row) * self.width;
         let start = row_start + start;
         let end = row_start + end;
         start..end
@@ -1047,12 +1078,12 @@ impl<'a> BufferMutRef<'a> {
     pub fn get_mut_clamped(&mut self, x: usize, y: usize) -> &mut [u8; 4] {
         let x = x.min(self.width_extent);
         let y = y.min(self.height_extent);
-        &mut self.data[x + y * self.width]
+        &mut self.data[x + (y - self.first_row) * self.width]
     }
 
     #[inline(always)]
     pub fn get_mut(&mut self, x: usize, y: usize) -> &mut [u8; 4] {
-        &mut self.data[x + y * self.width]
+        &mut self.data[x + (y - self.first_row) * self.width]
     }
 }
 

@@ -14,6 +14,7 @@ use wgpu::{
 
 use crate::{
     gui::Gui,
+    raster_pool::RasterPool,
     sched,
     wayland_client::{RawHandles, WaylandClient},
 };
@@ -400,9 +401,9 @@ impl Renderer for WgpuRenderer {
     }
 }
 
-/// Threads that rasterize a frame. Drawing is split by primitive and by tile row, so more threads
-/// shorten frames until the cards run out of work; the pool exists only while the switcher is shown.
-const MAX_RENDER_THREADS: usize = 4;
+/// Threads that help the daemon loop draw a frame. Bands of rows are handed out as threads get to them, so
+/// one that is late costs nothing; the pool exists only while the switcher is shown.
+const MAX_HELPERS: usize = 4;
 
 /// Raster threads ask for a better place in line than ordinary work: a frame is a few milliseconds of
 /// work, and on a machine busy with compile jobs a thread waiting its turn is what misses the frame.
@@ -416,26 +417,15 @@ pub struct SoftwareRenderer {
     buffer: Option<Buffer>,
     scale: f32,
     sw_render: EguiSoftwareRender,
-    pool: Option<rayon::ThreadPool>,
+    pool: Option<RasterPool>,
 }
 
-fn render_pool() -> anyhow::Result<rayon::ThreadPool> {
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .min(MAX_RENDER_THREADS);
-    spawn_pool(threads)
-}
-
-fn spawn_pool(threads: usize) -> anyhow::Result<rayon::ThreadPool> {
-    Ok(rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .stack_size(512 * 1024)
-        .thread_name(|index| format!("faro-raster-{index}"))
-        .start_handler(|index| {
-            let applied = sched::favor_current_thread(RASTER_FAVOR);
-            tracing::debug!("raster thread {index} scheduling: {applied:?}");
-        })
-        .build()?)
+fn raster_pool() -> RasterPool {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    RasterPool::new((cores - 1).min(MAX_HELPERS), |index| {
+        let applied = sched::favor_current_thread(RASTER_FAVOR);
+        tracing::debug!("raster thread {index} scheduling: {applied:?}");
+    })
 }
 
 impl Default for SoftwareRenderer {
@@ -457,36 +447,6 @@ impl SoftwareRenderer {
     }
 }
 
-impl SoftwareRenderer {
-    /// Builds the raster pool once per show. When threads cannot be spawned the frame is drawn on the
-    /// calling thread instead.
-    fn ensure_pool(&mut self, spawn: impl FnOnce() -> anyhow::Result<rayon::ThreadPool>) {
-        if self.pool.is_some() {
-            return;
-        }
-        match spawn() {
-            Ok(pool) => self.pool = Some(pool),
-            Err(err) => tracing::warn!("cannot start raster threads, drawing on one thread: {err}"),
-        }
-    }
-}
-
-/// Draws one frame, on `pool` when there is one and on the calling thread otherwise. Both apply the
-/// frame's texture changes.
-fn draw_frame(
-    pool: Option<&rayon::ThreadPool>,
-    sw_render: &mut EguiSoftwareRender,
-    buffer: &mut BufferMutRef,
-    primitives: &[egui::ClippedPrimitive],
-    textures_delta: &egui::TexturesDelta,
-    scale: f32,
-) {
-    match pool {
-        Some(pool) => pool.install(|| sw_render.render(buffer, primitives, textures_delta, scale)),
-        None => sw_render.render(buffer, primitives, textures_delta, scale),
-    }
-}
-
 impl Renderer for SoftwareRenderer {
     fn init_surface(
         &mut self,
@@ -499,7 +459,7 @@ impl Renderer for SoftwareRenderer {
         let (width, height) = physical_size(width, height, scale);
         tracing::debug!("creating {width}x{height} px buffer at scale {scale}");
         self.scale = scale;
-        self.ensure_pool(render_pool);
+        self.pool.get_or_insert_with(raster_pool);
         self.buffer = wayland_client.create_buffer(width as i32, height as i32)?.into();
         tracing::debug!("created buffer");
         request_paint.send(())?;
@@ -525,21 +485,16 @@ impl Renderer for SoftwareRenderer {
             gui.get_output(width as f32 / self.scale, height as f32 / self.scale, self.scale);
 
         wayland_client.get_buffer_mut(buffer, |pixels| {
-            // Transparency is not handled correctly if we do not reset the buffer
-            pixels.fill(0);
-
             let (pixelbuf, _): (&mut [[u8; 4]], &mut [u8]) = pixels.as_chunks_mut();
             let mut buffer_ref = BufferMutRef::new(pixelbuf, width as usize, height as usize);
 
-            let sw_render = &mut self.sw_render;
-            let scale = self.scale;
-            draw_frame(
-                self.pool.as_ref(),
-                sw_render,
+            let pool = self.pool.get_or_insert_with(raster_pool);
+            self.sw_render.render_banded(
                 &mut buffer_ref,
                 &clipped_primitives,
                 &textures_delta,
-                scale,
+                self.scale,
+                |work| pool.run(work),
             );
         });
 
@@ -553,10 +508,6 @@ impl Renderer for SoftwareRenderer {
 mod tests {
     use super::*;
     use egui::{Color32, ColorImage, TextureId, epaint};
-    use std::sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    };
 
     /// A 4x4 frame holding one rect that samples the 1x1 white texture sent in the same frame's delta.
     fn white_rect_frame() -> (Vec<egui::ClippedPrimitive>, egui::TexturesDelta) {
@@ -577,47 +528,28 @@ mod tests {
         (vec![prim], delta)
     }
 
-    fn draw(pool: Option<&rayon::ThreadPool>) -> Vec<[u8; 4]> {
+    fn draw(helpers: usize) -> Vec<[u8; 4]> {
         let (prims, delta) = white_rect_frame();
         let mut renderer = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
-        let mut pixels = vec![[0u8; 4]; 16];
-        let mut buffer = BufferMutRef::new(&mut pixels, 4, 4);
-        draw_frame(pool, &mut renderer, &mut buffer, &prims, &delta, 1.0);
+        // What an earlier frame left behind must not show.
+        let mut pixels = vec![[9u8; 4]; 5 * 5];
+        let mut buffer = BufferMutRef::new(&mut pixels, 5, 5);
+        let pool = RasterPool::new(helpers, |_| ());
+        renderer.render_banded(&mut buffer, &prims, &delta, 1.0, |work| pool.run(work));
         pixels
     }
 
     #[test]
-    fn frame_without_a_pool_applies_texture_uploads() {
-        assert!(draw(None).iter().all(|p| *p == [255, 255, 255, 255]));
-    }
-
-    #[test]
-    fn frame_on_a_pool_matches_the_main_thread() {
-        let pool = spawn_pool(2).unwrap();
-        assert_eq!(draw(Some(&pool)), draw(None));
-    }
-
-    #[test]
-    fn failed_thread_spawn_leaves_no_pool_and_keeps_drawing() {
-        let mut renderer = SoftwareRenderer::new();
-        renderer.ensure_pool(|| anyhow::bail!("no threads"));
-        assert!(renderer.pool.is_none());
-    }
-
-    #[test]
-    fn pool_is_built_once_per_show() {
-        let spawns = Arc::new(AtomicUsize::new(0));
-        let mut renderer = SoftwareRenderer::new();
-        for _ in 0..3 {
-            let spawns = spawns.clone();
-            renderer.ensure_pool(move || {
-                spawns.fetch_add(1, Ordering::SeqCst);
-                spawn_pool(1)
-            });
+    fn a_frame_replaces_the_buffer_and_applies_texture_uploads() {
+        for helpers in [0, 2] {
+            for (i, pixel) in draw(helpers).iter().enumerate() {
+                let inside = i % 5 < 4 && i / 5 < 4;
+                assert_eq!(
+                    *pixel,
+                    if inside { [255; 4] } else { [0; 4] },
+                    "pixel {i}, {helpers} helpers"
+                );
+            }
         }
-        assert_eq!(spawns.load(Ordering::SeqCst), 1);
-        renderer.pool.take();
-        renderer.ensure_pool(|| spawn_pool(1));
-        assert!(renderer.pool.is_some());
     }
 }

@@ -2,7 +2,11 @@ use constify::constify;
 use egui::{Vec2, vec2};
 
 use crate::{
-    BufferMutRef, color::SelectedImpl, egui_texture::EguiTexture, raster::tri::draw_textured_span, render::DrawInfo,
+    BufferMutRef,
+    color::{SelectedImpl, Tint},
+    egui_texture::EguiTexture,
+    raster::tri::draw_textured_span,
+    render::DrawInfo,
 };
 
 #[constify]
@@ -51,10 +55,13 @@ fn draw_rect_impl<const vert_col_vary: bool, const vert_uvs_vary: bool, const al
 
     if !vert_uvs_vary && !vert_col_vary {
         for y in min_y..max_y {
-            if alpha_blend {
-                simd_impl.egui_blend_u8_slice_one_src(const_tri_color_u8x4, buffer.get_mut_span(min_x, max_x, y));
-            } else {
-                buffer.get_mut_span(min_x, max_x, y).fill(const_tri_color_u8x4);
+            for (start, end) in buffer.uncovered(min_x, max_x, y) {
+                let dst = buffer.get_mut_span(start, end, y);
+                if alpha_blend {
+                    simd_impl.egui_blend_u8_slice_one_src(const_tri_color_u8x4, dst);
+                } else {
+                    dst.fill(const_tri_color_u8x4);
+                }
             }
         }
     } else {
@@ -94,20 +101,35 @@ fn draw_rect_impl<const vert_col_vary: bool, const vert_uvs_vary: bool, const al
             let mut tex_row = min_uv[1];
             for y in min_y..max_y {
                 let tex_row_start = tex_row as usize * texture.width;
-                let tex_start = tex_row_start + min_uv[0] as usize;
-                let tex_end = tex_start + max_x - min_x;
-
-                let dst = &mut buffer.get_mut_span(min_x, max_x, y);
-                let src = &texture.data[tex_start..tex_end];
-
-                simd_impl.egui_blend_u8_slice_tinted(src, draw.const_vert_color_u8x4, dst);
+                for (start, end) in buffer.uncovered(min_x, max_x, y) {
+                    let tex_start = tex_row_start + min_uv[0] as usize + start - min_x;
+                    let src = &texture.data[tex_start..tex_start + end - start];
+                    let dst = buffer.get_mut_span(start, end, y);
+                    simd_impl.egui_blend_u8_slice_tinted(src, draw.const_vert_color_u8x4, dst);
+                }
                 tex_row += 1;
             }
         } else {
             // Scaled or clipped: sample every pixel, one row at a time.
+            let tint = Tint::constant(draw.const_vert_color_u8x4);
             let mut uv = min_uv;
             for y in min_y..max_y {
-                draw_textured_span(buffer, texture, draw, uv, vec2(uv_step.x, 0.0), min_x..max_x, y, true);
+                for (start, end) in buffer.uncovered(min_x, max_x, y) {
+                    if start < end {
+                        let uv = vec2(uv.x + uv_step.x * (start - min_x) as f32, uv.y);
+                        draw_textured_span(
+                            simd_impl,
+                            buffer,
+                            texture,
+                            tint,
+                            uv,
+                            vec2(uv_step.x, 0.0),
+                            start..end,
+                            y,
+                            true,
+                        );
+                    }
+                }
                 uv.y += uv_step.y;
             }
         }

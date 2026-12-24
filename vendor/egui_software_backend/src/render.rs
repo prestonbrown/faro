@@ -97,7 +97,8 @@ fn draw_egui_mesh_impl<const SUBPIX_BITS: i32>(
         );
 
         let fsize = tri_max - tri_min;
-        if fsize.x <= 0.0 || fsize.y <= 0.0 {
+        let outside = tri_max.y < clip_bounds[0].y as f32 || tri_min.y > clip_bounds[1].y as f32;
+        if outside || fsize.x <= 0.0 || fsize.y <= 0.0 {
             i += 3;
             continue;
         }
@@ -105,6 +106,12 @@ fn draw_egui_mesh_impl<const SUBPIX_BITS: i32>(
         let color0_u8x4 = tri[0].color.to_array();
         let color1_u8x4 = tri[1].color.to_array();
         let color2_u8x4 = tri[2].color.to_array();
+
+        // Premultiplied zero adds nothing.
+        if [color0_u8x4, color1_u8x4, color2_u8x4] == [[0; 4]; 3] {
+            i += 3;
+            continue;
+        }
 
         let mut draw = DrawInfo::new(
             clip_bounds,

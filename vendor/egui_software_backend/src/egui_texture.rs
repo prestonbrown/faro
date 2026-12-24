@@ -248,6 +248,35 @@ pub(crate) fn mul_u8x4(a: u32, b: u32) -> u32 {
     ch(0, b0) | ch(8, b1) | ch(16, b2) | ch(24, b3)
 }
 
+/// `src` tinted by `tint`, then drawn over `dst`: `mul_u8x4` followed by `egui_blend_u8`, all premultiplied.
+#[inline(always)]
+pub(crate) fn tint_over(src: u32, tint: u32, dst: u32) -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    {
+        use core::arch::x86_64::*;
+        // SAFETY: SSE2 is part of the x86_64 baseline, and nothing here touches memory.
+        unsafe {
+            let zero = _mm_setzero_si128();
+            let wide = |v: u32| _mm_unpacklo_epi8(_mm_cvtsi32_si128(v as i32), zero);
+            // a * b / 255, rounded, in 16-bit lanes.
+            let mul = |a: __m128i, b: __m128i| {
+                let v = _mm_add_epi16(_mm_mullo_epi16(a, b), _mm_set1_epi16(128));
+                _mm_srli_epi16(_mm_add_epi16(v, _mm_srli_epi16(v, 8)), 8)
+            };
+            let src = mul(wide(src), wide(tint));
+            let alpha = _mm_shufflelo_epi16(src, 0b11_11_11_11);
+            let under = mul(wide(dst), _mm_sub_epi16(_mm_set1_epi16(255), alpha));
+            _mm_cvtsi128_si32(_mm_packus_epi16(_mm_add_epi16(src, under), zero)) as u32
+        }
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        use crate::color::SelectedImpl;
+        let src = mul_u8x4(src, tint).to_ne_bytes();
+        u32::from_ne_bytes(crate::color::GenericImpl.egui_blend_u8(src, dst.to_ne_bytes()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -280,6 +309,24 @@ mod tests {
                 let got = channels(mul_u8x4(a, b));
                 let want = [0, 1, 2, 3].map(|i| unorm_mult(channels(a)[i], channels(b)[i]));
                 assert_eq!(got, want, "a={a:08x} b={b:08x}");
+            }
+        }
+    }
+
+    #[test]
+    fn tint_over_equals_a_multiply_then_a_blend() {
+        use crate::color::{GenericImpl, SelectedImpl};
+        for &src in &samples() {
+            for &tint in &samples() {
+                for dst in [0u32, 0x0102_0304, 0x8040_20C0, 0xFF80_7F01, u32::MAX] {
+                    let tinted = [0, 1, 2, 3].map(|i| unorm_mult(channels(src)[i], channels(tint)[i]) as u8);
+                    let want = GenericImpl.egui_blend_u8(tinted, dst.to_ne_bytes());
+                    assert_eq!(
+                        tint_over(src, tint, dst).to_ne_bytes(),
+                        want,
+                        "{src:08x} {tint:08x} {dst:08x}"
+                    );
+                }
             }
         }
     }

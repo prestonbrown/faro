@@ -99,6 +99,34 @@ macro_rules! dispatch_simd_impl {
     };
 }
 
+/// Where a row of texture samples starts and how far it moves per pixel, in 16.16 fixed-point texels.
+pub(crate) struct SampleRow<'a> {
+    pub texels: &'a [[u8; 4]],
+    pub width: usize,
+    pub start: [i32; 2],
+    pub step: [i32; 2],
+}
+
+/// The color a row of texture samples is multiplied by.
+#[derive(Clone, Copy)]
+pub(crate) enum Tint {
+    /// The same for every pixel, as a packed color.
+    Constant(u32),
+    /// Changes evenly along the row: 16.16 fixed point per channel, and the step per pixel.
+    Ramp([i32; 4], [i32; 4]),
+}
+
+impl Tint {
+    /// The tint `n` pixels further along.
+    #[inline(always)]
+    pub(crate) fn after(self, n: usize) -> Self {
+        match self {
+            Tint::Constant(_) => self,
+            Tint::Ramp(color, step) => Tint::Ramp(core::array::from_fn(|c| color[c] + step[c] * n as i32), step),
+        }
+    }
+}
+
 /// This trait holds performance sensitive methods that often can be writing in more architecture
 /// dependent specialized versions
 ///
@@ -108,6 +136,16 @@ pub(crate) trait SelectedImpl: Copy + Sync + Send + 'static {
     #[inline]
     fn dispatch<R>(self, f: impl FnOnce(Self) -> R) -> R {
         f(self)
+    }
+
+    /// Draws the first pixels of a textured row, several at a time, and returns how many. The caller draws
+    /// the rest one by one. Same results as `bilinear_texels` followed by `tint_over`.
+    ///
+    /// # Safety
+    /// For every pixel of `dst`, `row` must give a position whose 2x2 texels are all inside the texture.
+    #[inline(always)]
+    unsafe fn sample_row(self, _row: &SampleRow, _tint: Tint, _blend: bool, _dst: &mut [[u8; 4]]) -> usize {
+        0
     }
 
     fn egui_blend_u8_slice(self, src: &[[u8; 4]], dst: &mut [[u8; 4]]) {
@@ -227,4 +265,68 @@ pub fn unorm_mult(mut a: u32, b: u32) -> u32 {
 #[inline(always)]
 pub fn swizzle_rgba_bgra(a: [u8; 4]) -> [u8; 4] {
     [a[2], a[1], a[0], a[3]]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::egui_texture::{bilinear_texels, tint_over};
+    use alloc::vec::Vec;
+
+    /// A row that wanders over a small noisy texture, drawn by every implementation this machine has and
+    /// pixel by pixel.
+    #[test]
+    fn a_row_drawn_several_pixels_at_a_time_equals_one_at_a_time() {
+        let width = 16;
+        let noise = |i: usize| (i as u32).wrapping_mul(0x9E37_79B9).rotate_left(i as u32 % 31);
+        let texels: Vec<[u8; 4]> = (0..width * 16).map(|i| noise(i).to_ne_bytes()).collect();
+        let row = SampleRow {
+            texels: &texels,
+            width,
+            start: [0x1_2345, 0xD_8000],
+            step: [0x7123, -0x51F1],
+        };
+        let under = |i: usize| (noise(i + 999) & 0x7F7F_7F7F).to_ne_bytes();
+        let ramp = Tint::Ramp(
+            [0xFF_0000, 0x40_8000, 0x8000, 0xF0_1234],
+            [-0x3_1111, 0x1_0101, 0, -0x9999],
+        );
+        for tint in [
+            Tint::Constant(u32::MAX),
+            Tint::Constant(0xFF20_80C0),
+            Tint::Constant(0x8033_4455),
+            ramp,
+        ] {
+            for blend in [false, true] {
+                let expected: Vec<[u8; 4]> = (0..25)
+                    .map(|i| {
+                        let at = |axis: usize| row.start[axis] + row.step[axis] * i as i32;
+                        let (x, y) = (at(0), at(1));
+                        let index = (y >> 16) as usize * width + (x >> 16) as usize;
+                        let weight = |v: i32| ((v >> 8) & 0xFF) as u32;
+                        let src = unsafe { bilinear_texels(&texels, index, width, weight(x), weight(y)) };
+                        let color = match tint.after(i) {
+                            Tint::Constant(color) => color,
+                            Tint::Ramp(color, _) => u32::from_ne_bytes(color.map(|v| (v >> 16) as u8)),
+                        };
+                        let dst = if blend { u32::from_ne_bytes(under(i)) } else { 0 };
+                        // Over transparent black a blend is only the tint.
+                        tint_over(src, color, dst).to_ne_bytes()
+                    })
+                    .collect();
+                for &available in available_instrs() {
+                    let mut drawn: Vec<[u8; 4]> = (0..25).map(under).collect();
+                    let done = crate::dispatch_simd_impl!(available, |simd| unsafe {
+                        simd.sample_row(&row, tint, blend, &mut drawn)
+                    });
+                    assert!(done <= 25);
+                    assert_eq!(drawn[..done], expected[..done], "{available} blend {blend}");
+                    assert!(
+                        (done..25).all(|i| drawn[i] == under(i)),
+                        "{available} drew past its count"
+                    );
+                }
+            }
+        }
+    }
 }

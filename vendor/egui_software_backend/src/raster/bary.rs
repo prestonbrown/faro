@@ -241,11 +241,6 @@ where
     }
 
     #[inline(always)]
-    pub fn col_step(&mut self) {
-        self.attr += self.step_x;
-    }
-
-    #[inline(always)]
     pub fn row_start(&mut self) {
         self.attr = self.row;
     }

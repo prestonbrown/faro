@@ -37,8 +37,7 @@ futures-util = { version = "0.3.31", features = ["sink"] }
 fast_image_resize = { version = "6.0.0", features = ["image"] }
 toml = "1.1.2"
 notify = "8.2.0"
-egui_software_backend = { path = "vendor/egui_software_backend", features = ["rayon"] }
-rayon = "1.11"
+egui_software_backend = { path = "vendor/egui_software_backend" }
 lazy_static = "1.5.0"
 rust-ini = "0.21.3"
 image = "0.25.9"
@@ -53,5 +52,8 @@ page-out-test = []
 strip = true
 
 [dev-dependencies]
+# examples/swbench.rs times the cached path on threads.
+egui_software_backend = { path = "vendor/egui_software_backend", features = ["rayon"] }
+rayon = "1.11"
 # Unmodified upstream renderer: examples/swbench.rs checks the vendored one against it.
 egui_software_backend_upstream = { package = "egui_software_backend", version = "=0.0.3", default-features = false, features = ["std"] }

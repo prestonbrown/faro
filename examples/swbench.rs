@@ -6,8 +6,10 @@
 //!
 //! - `COMPARE=1` also renders every frame with the unmodified upstream renderer and reports the pixel difference.
 //! - `NOCACHE=1` turns the primitive cache off.
+//! - `CACHE=1` draws through the renderer's primitive cache instead of straight into the frame as the daemon does.
 //! - `STEPS=n` changes the number of selection steps.
-//! - `THREADS=n` renders on a pool of n threads (default 1, so the default run is single-threaded).
+//! - `THREADS=n` draws on n threads (default 1), the calling thread included unless `CACHE=1`.
+//! - `PACED=1` waits for a 60 Hz tick before each frame, so the threads sleep between frames as they do in the daemon.
 //! - `NICE=n` and `SLICE_US=n` give the pool threads (and the main thread, unless `NOMAIN=1`) that nice value and
 //!   time slice, to measure scheduling under load.
 //!
@@ -21,6 +23,7 @@ use faro::{
     config_worker::Config,
     gui::Gui,
     ipc::Style,
+    raster_pool::RasterPool,
     sched::{self, Favor},
 };
 
@@ -108,6 +111,10 @@ struct Bench {
     pixels: Vec<[u8; 4]>,
     upstream: Option<(upstream::EguiSoftwareRender, Vec<[u8; 4]>)>,
     pool: rayon::ThreadPool,
+    banded: bool,
+    raster_pool: RasterPool,
+    paced: bool,
+    start: Instant,
     clock: Instant,
     ui_ms: Vec<f64>,
     raster_ms: Vec<f64>,
@@ -121,6 +128,11 @@ impl Bench {
     /// Renders one frame 1/60 s after the last; returns false once the animation is at rest.
     fn frame(&mut self, record: bool) {
         self.clock += Duration::from_micros(16_667);
+        if self.paced {
+            // The next 60 Hz tick, as a compositor's frame callback would come.
+            let since = self.start.elapsed().as_micros() as u64;
+            std::thread::sleep(Duration::from_micros(16_667 - since % 16_667));
+        }
         let (w, h) = self.points;
         let (pw, ph) = self.size;
         let t0 = Wall::now();
@@ -128,8 +140,15 @@ impl Bench {
         let t1 = Wall::now();
         self.pixels.fill([0; 4]);
         let mut buffer = BufferMutRef::new(&mut self.pixels, pw, ph);
-        self.pool
-            .install(|| self.renderer.render(&mut buffer, &prims, &delta, self.scale));
+        if self.banded {
+            self.renderer
+                .render_banded(&mut buffer, &prims, &delta, self.scale, |work| {
+                    self.raster_pool.run(work)
+                });
+        } else {
+            self.pool
+                .install(|| self.renderer.render(&mut buffer, &prims, &delta, self.scale));
+        }
         let t2 = Wall::now();
         if record {
             self.ui_ms.push(t1.ms_since(t0));
@@ -194,6 +213,8 @@ fn main() {
     if std::env::var_os("NOMAIN").is_none() {
         eprintln!("main thread applied {:?}", sched::favor_current_thread(favor));
     }
+    let banded = std::env::var_os("CACHE").is_none();
+    let helpers = std::env::var("THREADS").map_or(0, |n| n.parse::<usize>().unwrap() - 1);
     let compare = std::env::var_os("COMPARE").is_some();
     let mut bench = Bench {
         gui,
@@ -212,9 +233,15 @@ fn main() {
             .start_handler(move |_| {
                 sched::favor_current_thread(favor);
             })
-            .num_threads(std::env::var("THREADS").map_or(1, |n| n.parse().unwrap()))
+            .num_threads(helpers + 1)
             .build()
             .unwrap(),
+        banded,
+        raster_pool: RasterPool::new(helpers, move |_| {
+            sched::favor_current_thread(favor);
+        }),
+        paced: std::env::var_os("PACED").is_some(),
+        start: Instant::now(),
         clock: Instant::now(),
         ui_ms: Vec::new(),
         raster_ms: Vec::new(),

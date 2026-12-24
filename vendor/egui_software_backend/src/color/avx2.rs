@@ -4,7 +4,7 @@ use core::ptr::write_unaligned;
 use core::{arch::x86_64::*, ptr::read_unaligned};
 
 use crate::color::sse41::Sse41Impl;
-use crate::color::{GenericImpl, SelectedImpl};
+use crate::color::{GenericImpl, SampleRow, SelectedImpl, Tint};
 
 type U8x4x4 = __m128i;
 type U16x4x2 = __m128i;
@@ -30,6 +30,87 @@ impl Avx2Impl {
     #[target_feature(enable = "avx2")]
     fn dispatch_avx2<R>(self, f: impl FnOnce(Self) -> R) -> R {
         f(self)
+    }
+
+    /// Two pixels per step: each 128-bit half of a register holds one pixel's 2x2 texels in 16-bit lanes.
+    ///
+    /// # Safety
+    /// See `SelectedImpl::sample_row`.
+    #[target_feature(enable = "avx2")]
+    unsafe fn sample_row_avx2<const BLEND: bool>(self, row: &SampleRow, tint: Tint, dst: &mut [[u8; 4]]) -> usize {
+        /// The same value in four 16-bit lanes.
+        const EACH: i64 = 0x0001_0001_0001_0001;
+        let half = _mm256_set1_epi16(128);
+        // a * b / 255, rounded.
+        let mul = |a: __m256i, b: __m256i| {
+            let v = _mm256_add_epi16(_mm256_mullo_epi16(a, b), half);
+            _mm256_srli_epi16::<8>(_mm256_add_epi16(v, _mm256_srli_epi16::<8>(v)))
+        };
+        let (mut color, color_step) = match tint {
+            Tint::Constant(tint) => {
+                let channels = tint.to_ne_bytes().map(|c| (c as i32) << 16);
+                (channels, [0; 4])
+            }
+            Tint::Ramp(color, step) => (color, step),
+        };
+        let load4 = |v: &[i32; 4]| unsafe { _mm_loadu_si128(v.as_ptr().cast()) };
+        let first = load4(&color);
+        for (v, s) in color.iter_mut().zip(color_step) {
+            *v += s;
+        }
+        let mut tints = _mm256_set_m128i(load4(&color), first);
+        let one_step = load4(&color_step);
+        let tint_step = _mm256_slli_epi32::<1>(_mm256_set_m128i(one_step, one_step));
+
+        let ptr = row.texels.as_ptr();
+        let [mut x, mut y] = row.start;
+        let [dx, dy] = row.step;
+        let pairs = dst.len() / 2;
+        for pair in 0..pairs {
+            let (x1, y1) = (x + dx, y + dy);
+            let texel = |x: i32, y: i32| (y >> 16) as usize * row.width + (x >> 16) as usize;
+            let (a, b) = (texel(x, y), texel(x1, y1));
+            // SAFETY: the caller guarantees that both 2x2 neighborhoods are inside the texture.
+            let texels = |offset: usize| unsafe {
+                _mm256_cvtepu8_epi16(_mm_unpacklo_epi64(
+                    _mm_loadl_epi64(ptr.add(a + offset).cast()),
+                    _mm_loadl_epi64(ptr.add(b + offset).cast()),
+                ))
+            };
+            let weight = |v: i32| ((v >> 8) & 0xFF) as i64;
+            let (wxa, wxb) = (weight(x), weight(x1));
+            let across = _mm256_set_epi64x(wxb * EACH, (256 - wxb) * EACH, wxa * EACH, (256 - wxa) * EACH);
+            let fold = |v: __m256i| {
+                let v = _mm256_mullo_epi16(v, across);
+                _mm256_srli_epi16::<8>(_mm256_add_epi16(_mm256_add_epi16(v, _mm256_srli_si256::<8>(v)), half))
+            };
+            let (top, bottom) = (fold(texels(0)), fold(texels(row.width)));
+            let (wya, wyb) = (weight(y), weight(y1));
+            let down = _mm256_set_epi64x(0, wyb * EACH, 0, wya * EACH);
+            let up = _mm256_set_epi64x(0, (256 - wyb) * EACH, 0, (256 - wya) * EACH);
+            let mut src = _mm256_srli_epi16::<8>(_mm256_add_epi16(
+                _mm256_add_epi16(_mm256_mullo_epi16(top, up), _mm256_mullo_epi16(bottom, down)),
+                half,
+            ));
+            let tint = _mm256_srli_epi32::<16>(tints);
+            src = mul(src, _mm256_packus_epi32(tint, tint));
+            tints = _mm256_add_epi32(tints, tint_step);
+
+            // SAFETY: `pair` stays below half the length of `dst`.
+            let out = unsafe { dst.as_mut_ptr().add(pair * 2) }.cast::<__m128i>();
+            if BLEND {
+                let alpha = _mm256_shufflelo_epi16::<0b11_11_11_11>(src);
+                let under = unsafe { _mm256_cvtepu8_epi16(_mm_loadl_epi64(out)) };
+                let under = _mm256_permute4x64_epi64::<0b01_01_00_00>(under);
+                src = _mm256_add_epi16(src, mul(under, _mm256_sub_epi16(_mm256_set1_epi16(255), alpha)));
+            }
+            let bytes = _mm256_packus_epi16(src, src);
+            let both = _mm_unpacklo_epi32(_mm256_castsi256_si128(bytes), _mm256_extracti128_si256::<1>(bytes));
+            unsafe { _mm_storel_epi64(out, both) };
+            x = x1 + dx;
+            y = y1 + dy;
+        }
+        pairs * 2
     }
 
     // https://www.lgfae.com/posts/2025-09-01-AlphaBlendWithSIMD.html
@@ -213,6 +294,18 @@ impl Avx2Impl {
 }
 
 impl SelectedImpl for Avx2Impl {
+    #[inline(always)]
+    unsafe fn sample_row(self, row: &SampleRow, tint: Tint, blend: bool, dst: &mut [[u8; 4]]) -> usize {
+        // SAFETY: an `Avx2Impl` exists only where avx2 does; the positions are the caller's promise.
+        unsafe {
+            if blend {
+                self.sample_row_avx2::<true>(row, tint, dst)
+            } else {
+                self.sample_row_avx2::<false>(row, tint, dst)
+            }
+        }
+    }
+
     #[inline]
     fn dispatch<R>(self, f: impl FnOnce(Self) -> R) -> R {
         unsafe { self.dispatch_avx2(f) }

@@ -249,6 +249,8 @@ impl Renderer for WgpuRenderer {
         let request = self.request;
 
         tokio::task::spawn_blocking(move || {
+            // The graphics driver starts threads of its own, which inherit this one's priority.
+            sched::drop_favor();
             // `destroy_surface` empties the slot, then waits for this lock. So a slot that
             // still holds this request means the `wl_surface` outlives the lock.
             let _creating = creation.lock().unwrap();
@@ -421,6 +423,11 @@ pub struct SoftwareRenderer {
     pool: Option<RasterPool>,
 }
 
+/// The first buffer that may be drawn into, or the number of buffers when a new one is needed.
+fn first_free<T>(buffers: &[T], is_free: impl FnMut(&T) -> bool) -> usize {
+    buffers.iter().position(is_free).unwrap_or(buffers.len())
+}
+
 fn raster_pool() -> RasterPool {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     RasterPool::new((cores - 1).min(MAX_HELPERS), |index| {
@@ -482,9 +489,8 @@ impl Renderer for SoftwareRenderer {
         };
 
         let (width, height) = (first.stride() / 4, first.height());
-        let free = self.buffers.iter().position(|buffer| wayland_client.is_free(buffer));
-        let index = free.unwrap_or(self.buffers.len());
-        if free.is_none() {
+        let index = first_free(&self.buffers, |buffer| wayland_client.is_free(buffer));
+        if index == self.buffers.len() {
             self.buffers.push(wayland_client.create_buffer(width, height)?);
         }
         let buffer = &self.buffers[index];
@@ -545,6 +551,13 @@ mod tests {
         let pool = RasterPool::new(helpers, |_| ());
         renderer.render_banded(&mut buffer, &prims, &delta, 1.0, |work| pool.run(work));
         pixels
+    }
+
+    #[test]
+    fn a_buffer_in_use_is_never_picked() {
+        assert_eq!(first_free(&[true, true], |&free| free), 0);
+        assert_eq!(first_free(&[false, true], |&free| free), 1);
+        assert_eq!(first_free(&[false, false], |&free| free), 2, "a new buffer");
     }
 
     #[test]

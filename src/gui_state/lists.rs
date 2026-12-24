@@ -229,6 +229,7 @@ impl GuiState {
         self.open_progress = 0.0;
         self.held = false;
         self.last_tick = None;
+        self.late_move = false;
         self.needs_repaint = true;
     }
 

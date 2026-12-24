@@ -404,4 +404,30 @@ mod tests {
             assert!(path.iter().all(|&p| p <= 3.0), "{gaps:?} overshot: {path:?}");
         }
     }
+
+    #[test]
+    fn a_late_frame_before_closing_does_not_affect_the_next_opening() {
+        // The largest position of a one-window move right after opening, all frames on time.
+        let peak = |state: &mut GuiState, mut now: Instant| {
+            state.reset_selected_item();
+            state.tick(now);
+            state.select_next_item();
+            let mut peak = 0.0f32;
+            while state.tick(now) {
+                peak = peak.max(state.selection_position);
+                now += Duration::from_millis(16);
+            }
+            peak
+        };
+        let windows = many(6);
+        let mut state = state_with(&refs(&windows));
+        state.set_style_override(Some(Style::Carousel));
+        let start = Instant::now();
+        assert!(peak(&mut state, start) > 2.02, "a move on time overshoots");
+
+        state.select_next_item();
+        state.tick(start + Duration::from_secs(10));
+        state.tick(start + Duration::from_secs(11));
+        assert!(peak(&mut state, start + Duration::from_secs(12)) > 2.02);
+    }
 }

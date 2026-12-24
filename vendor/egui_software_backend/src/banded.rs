@@ -182,8 +182,10 @@ fn covered_rows(job: &Prepared, width: usize, height: usize) -> impl Iterator<It
             (job.clip.max.y as i64).min(height as i64),
         ),
     ];
-    // Leftmost and rightmost column and the number of filled ones; a gap makes the count too small.
-    let mut rows = vec![(i64::MAX, 0i64, 0i64); job.rows.len()];
+    // Leftmost and rightmost column, and a sum that adds the code of each triangle's right end and subtracts
+    // that of its left end. Where triangles join, the codes cancel; only a row filled once from end to end,
+    // with neither gap nor overlap, sums up to the codes of its own two ends.
+    let mut rows = vec![(i64::MAX, 0i64, 0u64); job.rows.len()];
     for tri in job.mesh.indices.chunks_exact(3) {
         let tri = [0, 1, 2].map(|i| job.mesh.vertices[tri[i] as usize].pos.to_vec2());
         let Some((min, max, _, mut stepper)) = SingleStepper::from_ss_tri_backface_cull::<8>(bounds, &tri) else {
@@ -197,7 +199,10 @@ fn covered_rows(job: &Prepared, width: usize, height: usize) -> impl Iterator<It
             {
                 row.0 = row.0.min(min.x + start);
                 row.1 = row.1.max(min.x + end);
-                row.2 += end - start;
+                row.2 = row
+                    .2
+                    .wrapping_add(column_code(min.x + end))
+                    .wrapping_sub(column_code(min.x + start));
             }
             stepper.row_step();
         }
@@ -207,9 +212,20 @@ fn covered_rows(job: &Prepared, width: usize, height: usize) -> impl Iterator<It
     rows.into_iter()
         .enumerate()
         .filter(move |&(i, (left, right, filled))| {
-            i > 0 && i < last && filled == right - left.min(right) && right - left > 2
+            i > 0
+                && i < last
+                && right - left.min(right) > 2
+                && filled == column_code(right).wrapping_sub(column_code(left))
         })
         .map(move |(i, (left, right, _))| (first + i, [left as u32 + 1, right as u32 - 1]))
+}
+
+/// A number for a column that no sum of a few others equals by chance (the splitmix64 finalizer).
+fn column_code(x: i64) -> u64 {
+    let x = (x as u64).wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    let x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
 }
 
 /// Adds `span` to the covered columns `row`. One stretch is kept per row: two that do not meet leave the
@@ -342,6 +358,78 @@ mod tests {
         // The last card starts at row 20; its first row is left out.
         assert_eq!(tables[prepared[3].covered][20], [0, 0]);
         assert_eq!(tables[prepared[3].covered][21], [51, 139]);
+    }
+
+    #[test]
+    fn a_mesh_that_overlaps_itself_does_not_hide_its_own_gap() {
+        let rect = |x: f32, width: f32| {
+            let (top, bottom) = (20.0, 150.0);
+            [
+                pos2(x, top),
+                pos2(x + width, top),
+                pos2(x + width, bottom),
+                pos2(x, bottom),
+            ]
+        };
+        let white = [Color32::WHITE; 2];
+        let below = quad(1, rect(10.0, 100.0), white);
+        // Columns 20..40 twice, then 60..80: as many filled columns as the whole stretch is wide.
+        let mut cover = quad(2, rect(20.0, 20.0), white);
+        for x in [20.0, 60.0] {
+            let Primitive::Mesh(more) = quad(2, rect(x, 20.0), white).primitive else {
+                unreachable!()
+            };
+            let Primitive::Mesh(mesh) = &mut cover.primitive else {
+                unreachable!()
+            };
+            mesh.append(more);
+        }
+        let only_below = drawn_banded(std::slice::from_ref(&below), 1.0);
+        let both = drawn_banded(&[below, cover], 1.0);
+        let gap = 85 * SIZE + 50;
+        assert_eq!(only_below[gap][3], 255);
+        assert_eq!(both[gap], only_below[gap]);
+    }
+
+    #[test]
+    fn straight_rects_drawn_in_bands_equal_the_cached_ones() {
+        // Two rects per mesh take the renderer's path for rects.
+        let rects = |texture: u64, x: f32, color: Color32| {
+            let corners = |y: f32| {
+                [
+                    pos2(x, y),
+                    pos2(x + 70.5, y),
+                    pos2(x + 70.5, y + 60.0),
+                    pos2(x, y + 60.0),
+                ]
+            };
+            let mut job = quad(texture, corners(12.0), [color; 2]);
+            let Primitive::Mesh(more) = quad(texture, corners(80.25), [color; 2]).primitive else {
+                unreachable!()
+            };
+            let Primitive::Mesh(mesh) = &mut job.primitive else {
+                unreachable!()
+            };
+            mesh.append(more);
+            job
+        };
+        // The third covers the right part of the first and the left part of the second.
+        let jobs = [
+            rects(1, 10.0, Color32::WHITE),
+            rects(3, 100.0, Color32::from_gray(200)),
+            rects(2, 60.0, Color32::from_gray(120)),
+            rects(3, 90.0, Color32::WHITE),
+        ];
+        let mut renderer = EguiSoftwareRender::new(ColorFieldOrder::Bgra);
+        let mut expected = vec![[0; 4]; SIZE * SIZE];
+        let mut buffer = BufferMutRef::new(&mut expected, SIZE, SIZE);
+        renderer.render(&mut buffer, &jobs, &textures(), 1.0);
+        for (i, (got, want)) in drawn_banded(&jobs, 1.0).iter().zip(&expected).enumerate() {
+            for c in 0..4 {
+                let off = got[c].abs_diff(want[c]);
+                assert!(off <= 3, "pixel {},{}: {got:?}, not {want:?}", i % SIZE, i / SIZE);
+            }
+        }
     }
 
     #[test]

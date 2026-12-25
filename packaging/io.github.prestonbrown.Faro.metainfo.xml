@@ -73,7 +73,7 @@
     <release version="0.9.3" date="2026-12-26">
       <description>
         <ul>
-          <li>Reset to defaults can be undone</li>
+          <li>Reset to defaults and removing a pinned app can be undone</li>
           <li>Add app opens at the top with the search field ready, Escape goes back, and it says when nothing matches</li>
           <li>Alt+Tab is the first setting, and Render backend is now Graphics, with three choices</li>
           <li>About says "Source code"</li>

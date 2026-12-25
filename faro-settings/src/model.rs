@@ -263,6 +263,15 @@ pub fn add(list: &mut Vec<String>, app_id: &str) -> bool {
     true
 }
 
+/// Puts `app_id` at `index`, or at the end of a list that has become shorter.
+pub fn insert(list: &mut Vec<String>, app_id: &str, index: usize) -> bool {
+    if app_id.is_empty() || list.iter().any(|id| id == app_id) {
+        return false;
+    }
+    list.insert(index.min(list.len()), app_id.to_owned());
+    true
+}
+
 /// An installed app the picker offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppChoice {
@@ -302,6 +311,8 @@ pub enum PinOp {
     Down(String),
     Remove(String),
     Add(String),
+    /// At a place in the list.
+    Insert(String, usize),
 }
 
 impl PinOp {
@@ -314,6 +325,7 @@ impl PinOp {
             PinOp::Down(app_id) => position(list, app_id).is_some_and(|i| move_down(list, i)),
             PinOp::Remove(app_id) => position(list, app_id).is_some_and(|i| remove(list, i)),
             PinOp::Add(app_id) => add(list, app_id),
+            PinOp::Insert(app_id, index) => insert(list, app_id, *index),
         }
     }
 }

@@ -1,5 +1,9 @@
 # Faro changelog
 
+## 0.9.4 (not released yet)
+
+- Removing a pinned app in Settings can be undone.
+
 ## 0.9.3 (2026-12-26)
 
 - Reset to defaults can be undone, also after the settings window was closed right away.

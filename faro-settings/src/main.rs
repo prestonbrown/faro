@@ -29,7 +29,7 @@ const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 const ICON_SIZE: u16 = 28;
 /// How often the file is checked for edits made elsewhere.
 const FILE_POLL: Duration = Duration::from_secs(1);
-/// How long "Settings reset" offers Undo.
+/// How long a toast offers Undo.
 const UNDO_TIME: Duration = Duration::from_secs(15);
 /// The settings page's scroll area, so its position survives a visit to "Add app".
 static SETTINGS_SCROLL: LazyLock<widget::Id> = LazyLock::new(|| widget::Id::new("settings-scroll"));
@@ -72,8 +72,10 @@ enum Message {
     UndoReset,
     /// The toast's close button.
     CloseToast,
-    /// The time to undo the reset with this number is up.
-    ResetExpired(u32),
+    /// Puts the last removed pinned app back.
+    UndoRemove,
+    /// The time to undo what the toast with this number says is up.
+    ToastExpired(u32),
     /// How far down the settings page is.
     Scrolled(f32),
     ShowSwitcher,
@@ -105,10 +107,12 @@ struct App {
     /// Under the Alt+Tab toggle: why turning it on did not take effect.
     alt_tab_note: Option<String>,
     about: About,
-    /// Holds the "Settings reset" toast, the only one there is.
+    /// Holds the one toast there is: "Settings reset" or a removed app.
     toasts: Toasts<Message>,
-    /// Which reset the toast belongs to, so an older one's timer is ignored.
-    reset_number: u32,
+    /// Which toast is up, so an older one's timer is ignored.
+    toast_number: u32,
+    /// Removed pinned apps the toast can put back, the latest last: id, name and place.
+    removed: Vec<(String, String, usize)>,
     scrolled: f32,
 }
 
@@ -151,26 +155,62 @@ impl App {
         }
     }
 
-    /// Offers to take the last reset back. The old settings are kept until the
-    /// toast goes.
-    fn offer_undo(&mut self) -> Task<Message> {
+    /// Shows a toast with Undo in place of the one that is up.
+    fn offer_undo(&mut self, said: String, undo: Message) -> Task<Message> {
         self.drop_toast();
-        let number = self.reset_number;
+        let number = self.toast_number;
         // The toast's own timer is not used: it names a toast this window cannot
         // tell from a later one.
         drop(
             self.toasts
-                .push(Toast::new("Settings reset").action("Undo".to_owned(), |_| Message::UndoReset)),
+                .push(Toast::new(said).action("Undo".to_owned(), move |_| undo.clone())),
         );
         cosmic::task::future(async move {
             tokio::time::sleep(UNDO_TIME).await;
-            Message::ResetExpired(number)
+            Message::ToastExpired(number)
         })
+    }
+
+    /// The old settings of a reset are kept until its toast goes.
+    fn offer_undo_reset(&mut self) -> Task<Message> {
+        self.removed.clear();
+        self.offer_undo("Settings reset".to_owned(), Message::UndoReset)
+    }
+
+    fn offer_undo_remove(&mut self) -> Task<Message> {
+        let Some((_, name, _)) = self.removed.last() else {
+            self.drop_toast();
+            return Task::none();
+        };
+        let said = format!("{name} removed");
+        self.offer_undo(said, Message::UndoRemove)
+    }
+
+    fn remove_pin(&mut self, app_id: String) -> Task<Message> {
+        let Some(at) = self.pinned_rows.iter().position(|row| row.app_id == app_id) else {
+            return Task::none();
+        };
+        let name = self.pinned_rows[at].name.clone();
+        self.edit(|store| store.pins(PinOp::Remove(app_id.clone())));
+        if self.pinned_rows.iter().any(|row| row.app_id == app_id) {
+            return Task::none();
+        }
+        // Undoing an earlier reset would also undo this removal, so its offer ends here.
+        self.store.forget_reset();
+        self.removed.push((app_id, name, at));
+        self.offer_undo_remove()
+    }
+
+    /// The toast is closed or its time is up: what it offered stays done.
+    fn dismiss_toast(&mut self) {
+        self.drop_toast();
+        self.removed.clear();
+        self.store.forget_reset();
     }
 
     fn drop_toast(&mut self) {
         self.toasts = Toasts::new(|_| Message::CloseToast);
-        self.reset_number += 1;
+        self.toast_number += 1;
     }
 
     fn close_picker(&mut self) -> Task<Message> {
@@ -238,13 +278,14 @@ impl cosmic::Application for App {
             alt_tab_note: None,
             about: about(),
             toasts: Toasts::new(|_| Message::CloseToast),
-            reset_number: 0,
+            toast_number: 0,
+            removed: Vec::new(),
             scrolled: 0.0,
         };
         app.rebuild_pinned_rows();
         // A reset the last window closed on can still be taken back.
         let undo = if app.store.reset_pending() {
-            app.offer_undo()
+            app.offer_undo_reset()
         } else {
             Task::none()
         };
@@ -325,7 +366,14 @@ impl cosmic::Application for App {
                     self.edit(|store| store.set_backend(backend));
                 }
             }
+            Message::Pin(PinOp::Remove(app_id)) => return self.remove_pin(app_id),
             Message::Pin(op) => self.edit(|store| store.pins(op)),
+            Message::UndoRemove => {
+                if let Some((app_id, _, at)) = self.removed.pop() {
+                    self.edit(|store| store.pins(PinOp::Insert(app_id, at)));
+                    return self.offer_undo_remove();
+                }
+            }
             Message::IconsResolved(icons) => model::fill_icons(&mut self.apps, icons),
             Message::OpenPicker => {
                 self.picker = Some(String::new());
@@ -343,21 +391,17 @@ impl cosmic::Application for App {
                 let mut undoable = false;
                 self.edit(|store| undoable = store.reset());
                 if undoable {
-                    return self.offer_undo();
+                    return self.offer_undo_reset();
                 }
             }
             Message::UndoReset => {
                 self.drop_toast();
                 self.edit(Store::undo_reset);
             }
-            Message::CloseToast => {
-                self.drop_toast();
-                self.store.forget_reset();
-            }
-            Message::ResetExpired(number) => {
-                if number == self.reset_number {
-                    self.drop_toast();
-                    self.store.forget_reset();
+            Message::CloseToast => self.dismiss_toast(),
+            Message::ToastExpired(number) => {
+                if number == self.toast_number {
+                    self.dismiss_toast();
                 }
             }
             Message::ShowSwitcher => {
@@ -663,7 +707,8 @@ mod tests {
             alt_tab_note: None,
             about: about(),
             toasts: Toasts::new(|_| Message::CloseToast),
-            reset_number: 0,
+            toast_number: 0,
+            removed: Vec::new(),
             scrolled: 0.0,
         }
     }
@@ -714,11 +759,11 @@ mod tests {
         let mut app = app(&dir.0);
 
         let _ = app.update(Message::Reset);
-        let first = app.reset_number;
+        let first = app.toast_number;
         let _ = app.update(Message::Reset);
-        let _ = app.update(Message::ResetExpired(first));
+        let _ = app.update(Message::ToastExpired(first));
         assert!(app.store.reset_pending(), "an older toast's timer is ignored");
-        let _ = app.update(Message::ResetExpired(app.reset_number));
+        let _ = app.update(Message::ToastExpired(app.toast_number));
         assert!(!app.store.reset_pending());
         assert!(!dir.config().contains("pinned"));
 
@@ -726,6 +771,44 @@ mod tests {
         let _ = app.update(Message::Reset);
         let _ = app.update(Message::CloseToast);
         assert!(!app.store.reset_pending());
+    }
+
+    fn pinned(app: &App) -> Vec<&str> {
+        app.pinned_rows.iter().map(|row| row.app_id.as_str()).collect()
+    }
+
+    #[test]
+    fn removed_pins_come_back_to_their_places_from_the_toast() {
+        let dir = TempDir::new("unpin", "pinned = [\"a\", \"b\", \"c\"]\n");
+        let mut app = app(&dir.0);
+        app.rebuild_pinned_rows();
+
+        let _ = app.update(Message::Pin(PinOp::Remove("b".into())));
+        assert_eq!(pinned(&app), ["a", "c"]);
+        let _ = app.update(Message::Pin(PinOp::Remove("a".into())));
+        let _ = app.update(Message::UndoRemove);
+        assert_eq!(pinned(&app), ["a", "c"]);
+        let _ = app.update(Message::UndoRemove);
+        assert_eq!(pinned(&app), ["a", "b", "c"]);
+        assert_eq!(dir.config(), "pinned = [\"a\", \"b\", \"c\"]\n");
+    }
+
+    #[test]
+    fn a_removed_pin_stays_removed_once_its_toast_is_gone() {
+        let dir = TempDir::new("unpin-gone", MINE);
+        let mut app = app(&dir.0);
+        app.rebuild_pinned_rows();
+
+        let _ = app.update(Message::Pin(PinOp::Remove("a".into())));
+        let first = app.toast_number;
+        let _ = app.update(Message::Pin(PinOp::Remove("b".into())));
+        let _ = app.update(Message::ToastExpired(first));
+        let _ = app.update(Message::UndoRemove);
+        assert_eq!(pinned(&app), ["b"], "an older toast's timer is ignored");
+
+        let _ = app.update(Message::CloseToast);
+        let _ = app.update(Message::UndoRemove);
+        assert_eq!(pinned(&app), ["b"]);
     }
 
     #[test]

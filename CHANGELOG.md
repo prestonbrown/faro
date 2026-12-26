@@ -1,6 +1,6 @@
 # Faro changelog
 
-## 0.9.3 (2026-12-26)
+## 0.9.3 (2026-12-25)
 
 - Keeps running when its log cannot be written.
 - Reset to defaults can be undone, also after the settings window was closed right away.

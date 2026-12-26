@@ -70,7 +70,7 @@
   </provides>
 
   <releases>
-    <release version="0.9.3" date="2026-12-26">
+    <release version="0.9.3" date="2026-12-25">
       <description>
         <ul>
           <li>Reset to defaults and removing a pinned app can be undone</li>

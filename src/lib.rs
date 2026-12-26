@@ -1,3 +1,7 @@
+#![cfg_attr(not(test), warn(clippy::print_stderr, clippy::print_stdout))]
+
+#[macro_use]
+mod say;
 pub mod config_worker;
 pub mod daemon;
 pub mod draw;

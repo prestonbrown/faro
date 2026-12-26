@@ -297,7 +297,7 @@ pub fn uninstall() -> anyhow::Result<()> {
         && let Some(contents) = unbind(&existing)
     {
         write_with_backup(&path, &contents)?;
-        println!("Alt+Tab opens COSMIC's switcher again.");
+        answer!("Alt+Tab opens COSMIC's switcher again.");
     }
     if let Some(autostart) = user_autostart_path() {
         if Path::new(SYSTEM_AUTOSTART).exists() {
@@ -309,7 +309,7 @@ pub fn uninstall() -> anyhow::Result<()> {
         } else if autostart.exists() {
             fs::remove_file(&autostart)?;
         }
-        println!("Faro will no longer start at login.");
+        answer!("Faro will no longer start at login.");
     }
     // The marker stays, so the daemon won't bind Alt+Tab again on its own.
     if let Some(marker) = marker_path() {

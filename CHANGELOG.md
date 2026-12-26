@@ -2,6 +2,7 @@
 
 ## 0.9.3 (2026-12-26)
 
+- Keeps running when its log cannot be written.
 - Reset to defaults can be undone, also after the settings window was closed right away.
 - Removing a pinned app in Settings can be undone.
 - Add app opens at the top with the cursor in the search field, Escape goes back, and it says when nothing matches.

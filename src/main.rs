@@ -1,8 +1,14 @@
+#![cfg_attr(not(test), warn(clippy::print_stderr, clippy::print_stdout))]
+
+#[macro_use]
+mod say;
+
 use clap::{ArgGroup, Parser, Subcommand};
 use faro::{
     daemon::Daemon,
     ipc::{Direction, FaroIpc, IpcCommand, Modifier, Style},
 };
+use tracing_subscriber::{filter::Targets, layer::SubscriberExt, util::SubscriberInitExt};
 
 #[derive(Parser)]
 #[command(version, about, long_about = None)]
@@ -71,8 +77,27 @@ fn main() {
         .block_on(run());
 }
 
+/// Logs to stdout what `RUST_LOG` asks for (info and up without it). A line that cannot be written is dropped in
+/// silence: the subscriber's own report of it goes through `eprintln!`, which ends the program when stderr cannot
+/// be written either.
+fn start_log() {
+    let targets = match std::env::var("RUST_LOG") {
+        Ok(asked) => asked.parse::<Targets>().unwrap_or_else(|e| {
+            say!("Ignoring RUST_LOG={asked:?}: {e}");
+            Targets::default()
+        }),
+        Err(_) => Targets::new().with_default(tracing::Level::INFO),
+    };
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .log_internal_errors(false)
+        .finish()
+        .with(targets)
+        .init();
+}
+
 async fn run() {
-    tracing_subscriber::fmt::init();
+    start_log();
     let cli = Cli::parse();
 
     let Some(command) = &cli.command else {
@@ -88,18 +113,18 @@ async fn run() {
         }
         Commands::Bind => match faro::setup::install() {
             Ok(report) if report.alt_tab_taken_by_other => {
-                println!("Alt+Tab is bound to another program and was left alone. Faro starts at login.")
+                answer!("Alt+Tab is bound to another program and was left alone. Faro starts at login.")
             }
-            Ok(_) => println!("Alt+Tab opens Faro. Faro starts at login."),
+            Ok(_) => answer!("Alt+Tab opens Faro. Faro starts at login."),
             Err(err) => {
-                eprintln!("faro bind: {err:#}");
+                say!("faro bind: {err:#}");
                 std::process::exit(1);
             }
         },
         Commands::Settings => open_settings().await,
         Commands::Unbind => {
             if let Err(err) = faro::setup::uninstall() {
-                eprintln!("faro unbind: {err:#}");
+                say!("faro unbind: {err:#}");
                 std::process::exit(1);
             }
         }
@@ -143,7 +168,7 @@ async fn run() {
 /// Ends `faro <command>` with an error when the daemon does not answer.
 fn unreachable_daemon(command: &str, err: &impl std::fmt::Display) -> ! {
     tracing::warn!("Please check if the faro daemon is running. Error: {}", err);
-    eprintln!("faro {command}: could not reach the daemon (is `faro daemon` running?): {err}");
+    say!("faro {command}: could not reach the daemon (is `faro daemon` running?): {err}");
     std::process::exit(1)
 }
 
@@ -154,11 +179,11 @@ async fn open_settings() {
     if FaroIpc::send_command(IpcCommand::Ping).await.is_err()
         && let Err(err) = faro::launch::spawn_program("faro", &["daemon"])
     {
-        eprintln!("faro: could not start the daemon: {err:#}");
+        say!("faro: could not start the daemon: {err:#}");
     }
     let token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
     if let Err(err) = faro::launch::spawn_settings(token.as_deref()) {
-        eprintln!("faro settings: {err:#}");
+        say!("faro settings: {err:#}");
         std::process::exit(1);
     }
 }

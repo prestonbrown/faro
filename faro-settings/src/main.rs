@@ -1,6 +1,8 @@
 //! Faro's settings window. Every control writes its key to `faro.toml` as soon
 //! as it changes; the daemon watches the file and reloads.
 
+#![cfg_attr(not(test), warn(clippy::print_stderr, clippy::print_stdout))]
+
 mod model;
 
 use std::{
